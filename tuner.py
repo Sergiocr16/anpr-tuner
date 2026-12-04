@@ -11,6 +11,7 @@ Comandos principales (ver README.md):
   validate         marcar una lectura como correcta/incorrecta (validacion humana)
   approve/reject   modo supervisado
   finalize         congela las configuraciones ganadoras (aprobacion humana)
+  escenas          plan | aplicar | revertir el horario de escenas de la camara
   resume / unlock / rollback
 """
 import argparse
@@ -32,7 +33,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from anpr_tuner import config as C  # noqa: E402
-from anpr_tuner import discovery, isapi, report  # noqa: E402
+from anpr_tuner import discovery, isapi, report, scenes  # noqa: E402
 from anpr_tuner.engine import DEFAULT_WINDOW, Agent  # noqa: E402
 from anpr_tuner.events import AlertStream  # noqa: E402
 from anpr_tuner.store import Store  # noqa: E402
@@ -328,6 +329,15 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
                 return self._send(409, "no hay prueba en curso")
             log(f"[{cam.id}] prueba dia {sess['day']} detenida desde el panel")
             return self._send(200, "ok")
+        if path in ("/api/escenas/aplicar", "/api/escenas/revertir"):
+            action = "apply" if path.endswith("aplicar") else "revert"
+            if store.get_state(cam.id, "scene_request"):
+                return self._send(409, "Ya hay un pedido en curso")
+            if action == "apply" and store.active_session(cam.id):
+                return self._send(409, "Hay una prueba en curso")
+            store.set_state(cam.id, "scene_request", {"action": action, "at": time.time()})
+            log(f"[{cam.id}] pedido de horario de escenas desde el panel: {action}")
+            return self._send(200, "Pedido enviado")
         return self._send(404, "no encontrado")
 
     def end_headers(self):
@@ -511,9 +521,63 @@ def cmd_rollback(a):
         if not target:
             print(f"{cam.id}: no hay configuracion inicial guardada")
             continue
+        if store.get_state(cam.id, "scene_backup"):
+            log(f"[{cam.id}] {scenes.revert(ag)}")
         n = ag.restore(target, "rollback-manual")
         store.set_state(cam.id, "experiment", None)
         log(f"[{cam.id}] restaurada configuracion inicial ({n} cambios)")
+
+
+def print_plan(plan):
+    for r in plan["ranges"]:
+        what = ("ajustes originales de la escena" if r["kind"] == "orig"
+                else f"afinado (config {r['hash']})")
+        print(f"   {scenes.hhmm(r['begin'])}-{scenes.hhmm(r['end'])}  {r['scene']:<16} "
+              f"{what}; bloques: {', '.join(r['blocks'])}")
+    for n in plan["notes"]:
+        print(f"   nota: {n}")
+
+
+def cmd_escenas(a):
+    """El plan es solo lectura. Aplicar/revertir lo ejecuta el motor en su ciclo
+    (un solo proceso escribe en la camara): aqui se deja el pedido y se espera."""
+    s, env, cams, store = setup(a)
+    for cam in cams:
+        if a.accion == "plan":
+            ag = Agent(s, cam, store, client_for(s, env, cam), log)
+            if not store.get_state(cam.id, "scene_info"):
+                scenes.refresh_info(ag)
+            info = store.get_state(cam.id, "scene_info")
+            print(f"{cam.id}: horario original ({info['mode']}), maximo {info['max_ranges']} franjas:")
+            for b, e, sc in info["orig"]:
+                print(f"   {scenes.hhmm(b)}-{scenes.hhmm(e)}  {sc}")
+            plan = scenes.plan_for(store, cam, ag.params)
+            print(f"propuesto (bloques afinados: {', '.join(plan['tuned_blocks']) or 'ninguno'}):")
+            print_plan(plan)
+            continue
+        action = "apply" if a.accion == "aplicar" else "revert"
+        if action == "apply":
+            plan = scenes.plan_for(store, cam, Agent(s, cam, store, client_for(s, env, cam), log).params)
+            print_plan(plan)
+            if input("Escribir APLICAR para escribir este horario en la camara: ").strip() != "APLICAR":
+                print("cancelado")
+                continue
+        req = {"action": action, "at": time.time()}
+        store.set_state(cam.id, "scene_request", req)
+        print("pedido enviado al motor; esperando...")
+        for _ in range(120):
+            res = store.get_state(cam.id, "scene_result")
+            if res and res.get("req_at") == req["at"]:
+                print(("OK: " if res["ok"] else "ERROR: ") + res["text"])
+                break
+            time.sleep(1)
+        else:
+            if store.get_state(cam.id, "scene_request") == req:
+                store.set_state(cam.id, "scene_request", None)
+                print("el motor no respondio (no esta corriendo?): pedido cancelado. "
+                      "Iniciar 'tuner.py run' y repetir.")
+            else:
+                print("el motor sigue trabajando: revisar el log")
 
 
 def main():
@@ -554,6 +618,9 @@ def main():
     sp.add_parser("resume").set_defaults(f=cmd_resume)
     sp.add_parser("unlock").set_defaults(f=cmd_unlock)
     sp.add_parser("rollback").set_defaults(f=cmd_rollback)
+    p = sp.add_parser("escenas")
+    p.add_argument("accion", choices=["plan", "aplicar", "revertir"])
+    p.set_defaults(f=cmd_escenas)
     a = ap.parse_args()
     try:
         a.f(a)

@@ -120,6 +120,20 @@ Abrí `http://127.0.0.1:8090`. Sin `PANEL_USER`/`PANEL_PASS` en `.env` abre dire
 Fuera de una prueba la cámara queda con su configuración inicial y el motor
 solo observa.
 
+### Pasar a producción: horario de la cámara
+
+La tarjeta **Horario de la cámara** del panel propone cómo llevar lo mejor de
+cada bloque al horario de escenas de la cámara, para que ella misma cambie de
+ajustes por hora:
+
+- Cada bloque afinado va a una escena libre (`custom1`, `custom2`…).
+- Los bloques sin mejora conservan su escena original.
+- La cámara admite 4 franjas por día. Si sobran, la de menos tránsito se une
+  a su vecina y el panel lo indica.
+
+**Aplicar horario en la cámara** respalda primero el horario y las escenas que
+toca. **Volver al horario original** los deja exactamente como estaban.
+
 ### Acceso remoto
 
 El panel escucha solo en la Pi. Para verlo desde afuera, agregá en RemoteIoT
@@ -139,6 +153,8 @@ termine la puesta en marcha.
 | `tuner.py serve` | Solo el panel |
 | `tuner.py status` | Resumen por consola |
 | `tuner.py validate <id> correct\|wrong [--plate X]` | Validación humana de una lectura |
+| `tuner.py escenas plan` | Muestra el horario de escenas propuesto (solo lectura) |
+| `tuner.py escenas aplicar` / `revertir` | Escribe ese horario en la cámara / vuelve al original |
 | `tuner.py finalize` | Congela las configuraciones ganadoras (paso a producción) |
 | `tuner.py rollback` | Restaura la configuración inicial de la cámara |
 | `tuner.py resume` / `unlock` | Levanta una suspensión o el candado de contraseña |

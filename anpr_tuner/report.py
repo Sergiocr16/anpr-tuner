@@ -403,6 +403,77 @@ def camera_html(store, cam, params_meta, status, view):
     h.append("</div>")
     for w in cam.windows:
         h.append(block_html(cam, w, block_data(store, cam, w.name, view, params_meta)))
+    h.append(scenes_html(store, cam, params_meta))
+    return "".join(h)
+
+
+def scenes_html(store, cam, params_meta):
+    """Tarjeta del horario de escenas: lo aplicado, lo propuesto y las acciones."""
+    from . import scenes
+    verified = {k: p for k, p in params_meta.items() if p.get("write_verified")}
+    if not any(p.get("role") == "scene_schedule" for p in verified.values()):
+        return ""
+    cid = esc(cam.id)
+    applied = store.get_state(cam.id, "scene_plan")
+    pending = store.get_state(cam.id, "scene_request")
+    res = store.get_state(cam.id, "scene_result")
+    sess = store.active_session(cam.id)
+    h = ["<section class=card><div class=row><div><h2>Horario de la cámara</h2>"
+         "<p class=sub>La cámara cambia de escena por hora; cada escena guarda sus propios ajustes. "
+         "Aquí se lleva lo mejor de cada bloque a ese horario, para que la cámara lo aplique sola.</p></div>"
+         "<span class=spacer></span>"]
+    h.append("<span class='chip ok'>Horario afinado aplicado</span>" if applied
+             else "<span class=chip>Horario original de la cámara</span>")
+    h.append("</div>")
+
+    def table(ranges):
+        t = ["<div class=tbl-wrap><table class=tbl><tr><th>Horario</th><th>Escena</th>"
+             "<th>Ajustes</th><th>Bloques</th></tr>"]
+        for r in ranges:
+            what = ("Originales de la cámara" if r["kind"] == "orig" else "Afinados en la prueba")
+            names = ", ".join(BLOCK_NAMES.get(b, b) for b in r["blocks"])
+            t.append(f"<tr><td class=mono>{scenes.hhmm(r['begin'])}–{scenes.hhmm(r['end'])}</td>"
+                     f"<td class=mono>{esc(r['scene'])}</td><td class='{'chg' if r['kind'] == 'tuned' else 'same'}'>"
+                     f"{what}</td><td>{esc(names)}</td></tr>")
+        t.append("</table></div>")
+        return "".join(t)
+
+    if applied:
+        h.append(f"<h3>Aplicado el {fmt_ts(applied['at'])}</h3>{table(applied['ranges'])}")
+    try:
+        plan = scenes.plan_for(store, cam, verified)
+    except scenes.SceneError as e:
+        plan = None
+        h.append(f"<p class=empty>{esc(e)}</p>")
+    if plan:
+        h.append(f"<h3>{'Propuesta con los resultados actuales' if applied else 'Propuesta'}</h3>")
+        if not plan["scene_of"]:
+            h.append("<p class=empty>Ningún bloque tiene todavía ajustes propios: el horario "
+                     "quedaría igual al original.</p>")
+        else:
+            h.append(table(plan["ranges"]))
+            for n in plan["notes"]:
+                h.append(f"<div class=note>{esc(n)}</div>")
+    btns = []
+    if pending:
+        btns.append("<span class='chip warn'>Pedido en curso: el motor lo ejecuta en su próximo ciclo</span>")
+    else:
+        if plan and plan["scene_of"] and not sess:
+            btns.append(f"<button data-act onclick=\"act('/api/escenas/aplicar?camara={cid}',"
+                        f"'¿Escribir este horario en la cámara? Se respaldan el horario y las escenas "
+                        f"que se modifican.')\">Aplicar horario en la cámara</button>")
+        elif sess:
+            btns.append("<span class=t-sub>Para aplicar el horario, primero termina o detén la prueba.</span>")
+        if applied:
+            btns.append(f"<button class=danger data-act onclick=\"act('/api/escenas/revertir?camara={cid}',"
+                        f"'¿Volver al horario y las escenas originales de la cámara?')\">"
+                        f"Volver al horario original</button>")
+    if btns:
+        h.append(f"<div class=row style='margin-top:14px'>{''.join(btns)}</div>")
+    if res:
+        cls = "ok" if res["ok"] else "bad"
+        h.append(f"<p class='msg {cls}'>{fmt_ts(res['at'])}: {esc(res['text'])}</p>")
+    h.append("</section>")
     return "".join(h)
 
 

@@ -431,6 +431,7 @@ class Agent:
             self.last_snapshot = time.time()
         if mode == "observation":
             return
+        self._scene_tasks()
         try:
             if mode == "production":
                 self._tick_production(win)
@@ -446,6 +447,33 @@ class Agent:
             self.set_state("suspended", {"at": time.time(), "reason": str(e)})
         except isapi.IsapiError as e:
             self.suspend(f"error de comunicacion: {e}")
+
+    def _scene_tasks(self):
+        """Pedidos del panel/CLI sobre el horario de escenas y lectura periodica."""
+        from . import scenes
+        if not self._sched_key():
+            return
+        req = self.state("scene_request")
+        if req:
+            self.set_state("scene_request", None)
+            try:
+                if req["action"] == "apply":
+                    plan = scenes.plan_for(self.store, self.cam, self.params)
+                    text = "Horario aplicado: " + scenes.apply_plan(self, plan)
+                else:
+                    text = "Horario original restaurado: " + scenes.revert(self)
+                ok = True
+            except (scenes.SceneError, isapi.IsapiError) as e:
+                ok, text = False, str(e)
+                self.log(f"horario de escenas ({req['action']}): {e}")
+            self.set_state("scene_result", {"at": time.time(), "req_at": req["at"],
+                                            "action": req["action"], "ok": ok, "text": text})
+        info = self.state("scene_info")
+        if not info or time.time() - info["at"] > 1800:
+            try:
+                scenes.refresh_info(self)
+            except (scenes.SceneError, isapi.IsapiError) as e:
+                self.log(f"no se pudo leer el horario de escenas: {e}")
 
     def _tick_production(self, win):
         frozen = self.state("frozen") or {}

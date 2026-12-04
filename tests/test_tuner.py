@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from PIL import Image  # noqa: E402
 
-from anpr_tuner import config as C, discovery, events, isapi, quality  # noqa: E402
+from anpr_tuner import config as C, discovery, events, isapi, quality, scenes  # noqa: E402
 from anpr_tuner.engine import Agent  # noqa: E402
 from anpr_tuner.store import Store  # noqa: E402
 
@@ -344,7 +344,13 @@ SW_CAPS = b"""<DisplayParamSwitch xmlns="http://www.hikvision.com/ver20/XMLSchem
 <mode opt="disable,month">disable</mode><Month><PeriodList><Period><id>1</id></Period>
 <Period><id>2</id></Period></PeriodList></Month></DisplayParamSwitch>"""
 SC_CAPS = b"""<MountingScenario xmlns="http://www.hikvision.com/ver20/XMLSchema">
-<mode opt="normal,backlight,frontlight,lowIllumination">normal</mode></MountingScenario>"""
+<mode opt="normal,backlight,frontlight,lowIllumination,custom1,custom2">normal</mode></MountingScenario>"""
+SW_FULL_CAPS = b"""<DisplayParamSwitch xmlns="http://www.hikvision.com/ver20/XMLSchema">
+<mode opt="disable,month">disable</mode><Month><PeriodList size="12"><Period><id>1</id>
+<TimeRangeList size="4"><TimeRange><beginTime>00:00:00</beginTime><endTime>24:00:00</endTime>
+<linkScene opt="normal,backlight,frontlight,lowIllumination,custom1,custom2">normal</linkScene>
+</TimeRange></TimeRangeList></Period></PeriodList></Month></DisplayParamSwitch>"""
+ORIG_RANGES = [(0, 360, "frontlight"), (360, 960, "normal"), (960, 1440, "frontlight")]
 
 
 class FakeSceneCamera:
@@ -355,7 +361,10 @@ class FakeSceneCamera:
         self.hour_scene = "frontlight"   # escena que el horario elige "ahora"
         self.fixed_scene = "frontlight"  # escena con el horario desactivado
         self.images = {"frontlight": IMAGE_XML,
-                       "normal": IMAGE_XML.replace(b"<GainLevel>50", b"<GainLevel>30")}
+                       "normal": IMAGE_XML.replace(b"<GainLevel>50", b"<GainLevel>30"),
+                       "custom1": IMAGE_XML.replace(b"<GainLevel>50", b"<GainLevel>70"),
+                       "custom2": IMAGE_XML.replace(b"<GainLevel>50", b"<GainLevel>70")}
+        self.ranges = list(ORIG_RANGES)
         self.writable_paths = set()
         self.puts = []
 
@@ -365,11 +374,17 @@ class FakeSceneCamera:
     def _doc(self, path):
         if path == IM_PATH:
             return self.images[self.scene()]
+        if path == SW_PATH + "/capabilities":
+            return SW_FULL_CAPS
         if path == SW_PATH:
+            per = "".join(
+                f"<Period><id>{i}</id><TimeRangeList size='4'>" + "".join(
+                    f"<TimeRange><beginTime>{scenes.hhmm(b)}</beginTime><endTime>{scenes.hhmm(e)}"
+                    f"</endTime><linkScene>{sc}</linkScene></TimeRange>" for b, e, sc in self.ranges)
+                + "</TimeRangeList></Period>" for i in (1, 2))
             return (b'<DisplayParamSwitch xmlns="http://www.hikvision.com/ver20/XMLSchema">'
                     b"<mode>" + self.schedule.encode() + b"</mode><Month><PeriodList>"
-                    b"<Period><id>1</id></Period><Period><id>2</id></Period>"
-                    b"</PeriodList></Month></DisplayParamSwitch>")
+                    + per.encode() + b"</PeriodList></Month></DisplayParamSwitch>")
         if path == SC_PATH:
             return (b'<MountingScenario xmlns="http://www.hikvision.com/ver20/XMLSchema"><mode>'
                     + self.scene().encode() + b"</mode></MountingScenario>")
@@ -405,6 +420,20 @@ class FakeSceneCamera:
             isapi.find(root, selector).text = str(value)
             self.images[self.scene()] = isapi.to_bytes(root, ns)
         return before, self.read_value(path, selector)
+
+
+    def put_document(self, path, raw):
+        isapi.Client.check_writable(self, path)
+        self.puts.append((path, "documento", None))
+        if path == SW_PATH:
+            mode, ranges, _ = scenes.parse_schedule(raw)
+            if mode == "disable" and self.schedule != "disable":
+                self.fixed_scene = self.hour_scene
+            self.schedule, self.ranges = mode, ranges
+        elif self.schedule != "disable":
+            raise isapi.IsapiError(f"PUT {path} -> 403: Invalid Operation invalidDisplayParameterSwitch")
+        else:
+            self.images[self.scene()] = raw
 
 
 def scene_params():
@@ -483,6 +512,99 @@ class TestEngineScenes(TestEngine):
     def test_never_experiments_with_control(self):
         exp = self.start_experiment()
         self.assertNotIn(self.params[exp["key"]]["role"], discovery.CONTROL_ROLES)
+
+
+
+WINDOWS = [("amanecer", 300, 390), ("manana_temprano", 390, 510), ("manana", 510, 630),
+           ("mediodia", 630, 780), ("tarde", 780, 930), ("tarde_baja", 930, 1020),
+           ("atardecer", 1020, 1110), ("noche", 1110, 1260), ("madrugada", 1260, 300)]
+SCENES = ["normal", "backlight", "frontlight", "lowIllumination", "custom1", "custom2"]
+
+
+class TestScenePlan(unittest.TestCase):
+    def test_untuned_keeps_original(self):
+        p = scenes.build_plan(WINDOWS, {}, ORIG_RANGES, 4, SCENES)
+        self.assertEqual([(r["begin"], r["end"], r["scene"]) for r in p["ranges"]], ORIG_RANGES)
+        self.assertEqual(p["notes"], [])
+
+    def test_tuned_block_gets_free_scene_and_fits(self):
+        p = scenes.build_plan(WINDOWS, {"noche": "h1"}, ORIG_RANGES, 4, SCENES)
+        got = [(r["begin"], r["end"], r["scene"]) for r in p["ranges"]]
+        # 5 franjas -> 4: sin datos de transito se une la mas corta (16:00-18:30)
+        # a su vecina mas larga (normal) y queda anotado
+        self.assertEqual(got, [(0, 360, "frontlight"), (360, 1110, "normal"),
+                               (1110, 1260, "custom1"), (1260, 1440, "frontlight")])
+        self.assertEqual(len(p["notes"]), 1)
+
+    def test_traffic_decides_what_is_merged(self):
+        traffic = [0] * 1440
+        for m in range(1110, 1260):
+            traffic[m] = 5  # la noche tiene mucho transito: no debe perderse
+        p = scenes.build_plan(WINDOWS, {"noche": "h1"}, ORIG_RANGES, 4, SCENES, traffic)
+        noche = [r for r in p["ranges"] if r["begin"] <= 1110 < r["end"]][0]
+        self.assertEqual(noche["scene"], "custom1")
+
+    def test_schedule_doc_roundtrip(self):
+        raw = FakeSceneCamera()._doc(SW_PATH)
+        new = scenes.build_schedule_doc(raw, [(0, 300, "custom1"), (300, 1440, "normal")])
+        mode, ranges, same = scenes.parse_schedule(new)
+        self.assertEqual((mode, ranges, same), ("month", [(0, 300, "custom1"), (300, 1440, "normal")], True))
+        self.assertEqual(scenes.caps_limits(SW_FULL_CAPS)[0], 4)
+
+
+class TestSceneApply(TestEngineScenes):
+    def _tuned(self):
+        exp = self.start_experiment()
+        self.feed(30, lambda i: True)
+        self.ag.tick()
+        self.assertEqual(self.store.one("select status from experiments where id=?", exp["id"])["status"], "kept")
+        self.store.end_session("cam1", "finished")
+        return exp
+
+    def test_apply_and_revert(self):
+        from unittest import mock
+        exp = self._tuned()
+        with mock.patch.object(scenes.time, "sleep", lambda s: None):
+            self.ag.tick()  # sin prueba: vuelve al horario original y lee el horario
+            self.assertEqual(self.fake.schedule, "month")
+            self.assertEqual(self.fake.images, self.orig_images)
+            self.store.set_state("cam1", "scene_request", {"action": "apply", "at": 1})
+            self.ag.tick()
+            res = self.store.get_state("cam1", "scene_result")
+            self.assertTrue(res["ok"], res["text"])
+            self.assertEqual(self.fake.schedule, "month")
+            self.assertIn("custom1", [sc for _, _, sc in self.fake.ranges])
+            # custom1 = copia de la escena donde se probo + el valor ganador
+            root, _ = isapi.parse_xml(self.fake.images["custom1"])
+            self.assertEqual(isapi.find(root, self.params[exp["key"]]["selector"]).text, exp["new"])
+            self.assertEqual(self.fake.images["frontlight"], self.orig_images["frontlight"])
+            self.ag.tick()  # el motor no pelea con el horario aplicado
+            self.assertEqual(self.fake.schedule, "month")
+            self.store.set_state("cam1", "scene_request", {"action": "revert", "at": 2})
+            self.ag.tick()
+            res = self.store.get_state("cam1", "scene_result")
+            self.assertTrue(res["ok"], res["text"])
+        self.assertEqual(self.fake.ranges, ORIG_RANGES)
+        self.assertEqual(self.fake.schedule, "month")
+        for sc, doc in self.orig_images.items():
+            self.assertEqual(scenes._leaves(self.fake.images[sc]), scenes._leaves(doc), sc)
+
+    def test_apply_refused_during_session(self):
+        self.start_experiment()
+        self.store.set_state("cam1", "scene_request", {"action": "apply", "at": 1})
+        self.ag.tick()
+        res = self.store.get_state("cam1", "scene_result")
+        self.assertFalse(res["ok"])
+
+    def test_panel_card(self):
+        from anpr_tuner import report
+        self._tuned()
+        from unittest import mock
+        with mock.patch.object(scenes.time, "sleep", lambda s: None):
+            self.ag.tick()
+        page = report.render(self.store, [(self.cam, self.params, {"connected": True})], "todo")
+        self.assertIn("Horario de la cámara", page)
+        self.assertIn("Aplicar horario en la cámara", page)
 
 
 if __name__ == "__main__":

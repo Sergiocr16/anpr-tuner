@@ -64,6 +64,7 @@ Un solo proceso: `tuner.py run --serve`.
 | `anpr_tuner/quality.py` | Métricas de placa y escena (estimaciones), diagnósticos A–F, formato CR |
 | `anpr_tuner/engine.py` | `Agent`: ciclo observar → medir → cambiar → comparar → conservar/revertir |
 | `anpr_tuner/store.py` | SQLite: events, configs, experiments, changes, stable, sessions, state |
+| `anpr_tuner/scenes.py` | Horario de escenas para producción: plan, aplicar, revertir |
 | `anpr_tuner/report.py` | Panel HTML por bloque y por día (estilo aditum-gate), generado en cada request |
 
 Flujo:
@@ -135,6 +136,27 @@ su propio juego de ajustes. Reglas en `engine.py`:
 - `scene_schedule` y `scene` son roles de control: nunca son experimentos.
 - `verify-writes` desactiva el horario para probar y lo deja como estaba.
 
+### Producción con el horario de la cámara (`scenes.py`)
+
+- **Plan:** franjas a partir de `stable[<bloque>]`. Un bloque con config
+  propia (tomada con el horario en `disable`) va a una escena libre
+  (`custom1`, `custom2`…). Un bloque sin ella conserva la escena original de
+  esa hora. El máximo de franjas sale de las capacidades
+  (`TimeRangeList size`, 4 en esta cámara). Si sobran franjas, se une la de
+  menos tránsito a su vecina y queda en `notes`.
+- **Aplicar:** respalda en `data/<cam>/respaldo_escenas/<fecha>/` el horario
+  original y cada escena que lee o escribe (`state.scene_backup`). Copia
+  completa la escena de origen a la escena libre, aplica encima los valores
+  ganadores y escribe el horario, igual en los 12 meses. Relee y, ante un
+  error, revierte.
+- **Revertir** (también `tuner.py rollback`): devuelve las escenas y el
+  horario desde el respaldo y verifica la relectura.
+- Solo el motor escribe: el panel (`/api/escenas/aplicar|revertir`) y
+  `tuner.py escenas aplicar|revertir` dejan `state.scene_request` y `tick()`
+  lo ejecuta. `tuner.py escenas plan` es solo lectura.
+- No se aplica con una prueba en curso ni junto con `finalize`. Los parámetros
+  de video (fps, calidad) no van por escena.
+
 ## Estado contra la cámara real (iDS-2CD7A46G0/P-IZHSY, V5.8.61)
 
 - Verificados (2026-12-04): horario y escena, día/noche y su sensibilidad,
@@ -151,9 +173,7 @@ su propio juego de ajustes. Reglas en `engine.py`:
   con los primeros eventos.
 - Zoom y enfoque: `PTZCtrl/.../zoomFocus` responde 403 y
   `focusConfiguration` no tiene capacidades. Hoy no se ajustan.
-- Producción con el horario de la cámara: llevar la mejor config de cada
-  bloque a escenas y reactivar el horario con esas escenas por hora (hasta
-  4 franjas por período y 6 escenas). Hoy `finalize` aplica el horario desde
-  el motor.
+- `finalize` (horario aplicado desde el motor) y el horario de escenas son
+  dos caminos de producción. El de escenas es el recomendado para esta cámara.
 - Región de captura, dirección del carril y tamaño de placa (polígonos): no
   implementado. El motor solo ajusta parámetros escalares.
