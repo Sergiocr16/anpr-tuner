@@ -13,19 +13,23 @@ cameras:
     #   commissioning = puesta en marcha: experimenta y revierte sin pedir aprobacion
     operating_mode: commissioning
 
+    # Bloques de luz coherente (Costa Rica: amanecer 5:15-5:50, atardecer
+    # 17:20-18:05 todo el ano). Cada bloque obtiene su propia configuracion.
     tuning_windows:
-      - name: entrada_matutina
-        days: [monday, tuesday, wednesday, thursday, friday]
-        start: "06:00"
-        end: "09:00"
-      - name: salida_vespertina
-        days: [monday, tuesday, wednesday, thursday, friday]
-        start: "16:00"
-        end: "19:00"
-      - name: nocturna
-        days: [monday, tuesday, wednesday, thursday, friday, saturday, sunday]
-        start: "19:00"
-        end: "21:00"
+      - {name: amanecer,        start: "05:00", end: "06:30"}   # IR -> color, luz cambiante
+      - {name: manana_temprano, start: "06:30", end: "08:30"}   # sol bajo, sombras largas
+      - {name: manana,          start: "08:30", end: "10:30"}
+      - {name: mediodia,        start: "10:30", end: "13:00"}   # sol alto, reflejos en placa
+      - {name: tarde,           start: "13:00", end: "15:30"}
+      - {name: tarde_baja,      start: "15:30", end: "17:00"}   # sol bajo lateral / contraluz
+      - {name: atardecer,       start: "17:00", end: "18:30"}   # color -> IR
+      - {name: noche,           start: "18:30", end: "21:00"}   # IR + faros, transito alto
+      - {name: madrugada,       start: "21:00", end: "05:00"}   # IR, poco transito
+
+    # Una prueba se inicia desde el panel y dura session_hours (24 = un dia
+    # completo, todos los bloques). Sin prueba activa la camara queda con su
+    # configuracion inicial y el motor solo observa.
+    session_hours: 24
 
     interval_minutes: 30           # franjas de analisis dentro de cada ventana
     minimum_vehicle_samples: 30    # vehiculos minimos para evaluar una config

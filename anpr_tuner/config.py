@@ -69,6 +69,7 @@ class Camera:
     auto_rollback_drop: float = 0.20  # caida absoluta de tasa que fuerza revertir
     default_max_step_fraction: float = 0.10  # paso max = 10% del rango real
     baseline_samples: int = 30  # vehiculos de linea base por franja
+    session_hours: float = 24  # duracion de una prueba iniciada desde el panel
 
     def may_change(self, param):
         return self.operating_mode in ("commissioning", "production", "supervised") and (
@@ -153,6 +154,7 @@ def load(path):
                           for p in c.get("known_plates", [])],
             auto_rollback_drop=float(c.get("auto_rollback_drop", 0.20)),
             default_max_step_fraction=float(c.get("default_max_step_fraction", 0.10)),
+            session_hours=float(c.get("session_hours", 24)),
             baseline_samples=int(c.get("baseline_samples",
                                        c.get("minimum_vehicle_samples", 30))),
         ))
@@ -177,6 +179,31 @@ def read_env(path):
                 k, v = line.split("=", 1)
                 env[k.strip()] = v.strip().strip('"').strip("'")
     return env
+
+
+def write_env(path, updates):
+    """Actualiza/agrega claves en .env preservando el resto. Escritura atomica,
+    permisos 600."""
+    lines = open(path).read().splitlines() if os.path.exists(path) else []
+    seen = set()
+    out = []
+    for line in lines:
+        k = line.split("=", 1)[0].strip() if "=" in line and not line.lstrip().startswith("#") else None
+        if k in updates:
+            out.append(f"{k}={updates[k]}")
+            seen.add(k)
+        else:
+            out.append(line)
+    out += [f"{k}={v}" for k, v in updates.items() if k not in seen]
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write("\n".join(out) + "\n")
+    os.replace(tmp, path)
+    os.chmod(path, 0o600)
+
+
+HOST_RE = re.compile(r"^(\d{1,3}(\.\d{1,3}){3}|[A-Za-z0-9.-]{1,253})(:\d{1,5})?$")
 
 
 def camera_credentials(env, cam):

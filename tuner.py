@@ -18,6 +18,7 @@ import base64
 import hmac
 import re
 import threading
+import urllib.parse
 import functools
 import http.server
 import json
@@ -52,7 +53,8 @@ def setup(args):
     s = C.load(args.config)
     os.makedirs(s.data_dir, mode=0o700, exist_ok=True)
     LOG = os.path.join(s.data_dir, "tuner.log")
-    env = C.read_env(args.env)
+    env = C.read_env(args.env) if os.path.exists(args.env) else {}
+    env["__path__"] = args.env
     cams = [c for c in s.cameras if not args.camera or c.id == args.camera]
     if not cams:
         sys.exit(f"camara no encontrada: {args.camera}")
@@ -61,9 +63,14 @@ def setup(args):
 
 
 def client_for(s, env, cam):
-    cr = C.camera_credentials(env, cam)
     d = os.path.join(s.data_dir, cam.id)
     os.makedirs(d, mode=0o700, exist_ok=True)
+    try:
+        cr = C.camera_credentials(env, cam)
+    except C.ConfigError:
+        # sin datos de camara todavia: se cargan desde el panel al iniciar una
+        # prueba. Puerto 9 (discard) en loopback: falla rapido y sin efectos.
+        cr = {"host": "127.0.0.1:9", "user": "-", "pass": "-", "scheme": "http"}
     return isapi.Client(cr["host"], cr["user"], cr["pass"], cr["scheme"],
                         lock_file=os.path.join(d, "AUTH_LOCK"))
 
@@ -171,19 +178,12 @@ def cmd_run(a):
     signal.signal(signal.SIGTERM, lambda *_: stop.update(flag=True))
     signal.signal(signal.SIGINT, lambda *_: stop.update(flag=True))
     log(f"motor iniciado ({len(agents)} camaras)" + (f", hasta {datetime.fromtimestamp(end):%Y-%m-%d %H:%M}" if end else ""))
-    last_report = 0
     while not stop["flag"] and (end is None or time.time() < end):
         for ag in agents:
             try:
                 ag.tick()
             except Exception as e:
                 log(f"[{ag.cam.id}] error en tick: {type(e).__name__}: {e}")
-        if time.time() - last_report > 300:
-            try:
-                _report(s, store, agents)
-            except Exception as e:
-                log(f"error generando panel: {e}")
-            last_report = time.time()
         time.sleep(15)
     log("deteniendo: cerrando experimentos activos y restaurando configuracion estable")
     for ag in agents:
@@ -198,7 +198,6 @@ def cmd_run(a):
         except Exception as e:
             log(f"[{ag.cam.id}] error al cerrar: {e}")
         ag.stream.stop()
-    _report(s, store, agents)
     log("motor detenido")
 
 
@@ -227,24 +226,27 @@ def _auto_discover(s, env, cam):
             time.sleep(120)
 
 
-def _report(s, store, agents):
-    meta = [(ag.cam, params_meta(s, ag.cam), {"mode": ag.mode()}) for ag in agents]
-    return report.build(s, store, meta)
-
-
 def cmd_report(a):
+    """Guarda el panel actual como HTML estatico (para compartir o archivar)."""
     s, env, cams, store = setup(a)
-    meta = [(cam, params_meta(s, cam), {"mode": cam.operating_mode}) for cam in cams]
-    p = report.build(s, store, meta)
-    log(f"panel: {p}")
+    meta = [(cam, params_meta(s, cam), {}) for cam in cams]
+    p = os.path.join(s.data_dir, "panel.html")
+    with open(p, "w") as f:
+        f.write(report.render(store, meta, a.dia))
+    os.chmod(p, 0o600)
+    log(f"panel: {p} (las imagenes se ven solo con 'serve')")
+
+
+STATIC = os.path.join(HERE, "anpr_tuner", "static")
 
 
 class PanelHandler(http.server.SimpleHTTPRequestHandler):
-    """Solo publica el panel y sus imagenes, con autenticacion basica.
-    Nunca sirve tuner.db, XML de la camara, respaldos ni eventos crudos."""
+    """Panel con autenticacion basica. Solo sirve: la pagina (generada en cada
+    request), el logo y las imagenes de placas/escenas. Nunca tuner.db, XML de
+    la camara, respaldos ni eventos crudos."""
     server_version = "anpr-tuner"
     sys_version = ""
-    ALLOWED = re.compile(r"^/(index\.html)?$|^/[\w.-]+/(captures/\d{8}|snapshots)/[\w.-]+\.jpg$")
+    IMAGES = re.compile(r"^/[\w.-]+/(captures/\d{8}|snapshots)/[\w.-]+\.jpg$")
 
     def _authorized(self):
         h = self.headers.get("Authorization", "")
@@ -256,22 +258,75 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
             return False
         return hmac.compare_digest(got.encode(), self.server.expected.encode())
 
+    def _deny(self):
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="anpr-tuner"')
+        self.end_headers()
+
+    def _send(self, code, body, ctype="text/plain; charset=utf-8"):
+        data = body.encode() if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_GET(self):
         if not self._authorized():
-            self.send_response(401)
-            self.send_header("WWW-Authenticate", 'Basic realm="anpr-tuner"')
-            self.end_headers()
-            return
-        path = self.path.split("?", 1)[0]
-        if not self.ALLOWED.match(path) or ".." in path:
-            self.send_error(404)
-            return
-        if path in ("/", "/index.html"):
-            self.server.refresh()
-            self.path = "/index.html"
+            return self._deny()
+        path, _, query = self.path.partition("?")
+        if path == "/":
+            q = urllib.parse.parse_qs(query)
+            view = (q.get("dia") or ["todo"])[0]
+            view = view if view == "todo" or view.isdigit() else "todo"
+            try:
+                return self._send(200, self.server.render(view), "text/html; charset=utf-8")
+            except Exception as e:
+                log(f"error generando panel: {type(e).__name__}: {e}")
+                return self._send(500, "error generando el panel")
+        if path == "/static/aditum-logo.png":
+            with open(os.path.join(STATIC, "aditum-logo.png"), "rb") as f:
+                return self._send(200, f.read(), "image/png")
+        if ".." in path or not self.IMAGES.match(path):
+            return self._send(404, "no encontrado")
+        self.path = path
         return super().do_GET()
 
-    do_HEAD = do_GET
+    def do_POST(self):
+        if not self._authorized():
+            return self._deny()
+        # cabecera propia: un formulario de otro sitio no puede enviarla (CSRF)
+        if self.headers.get("X-Requested-With") != "anpr-tuner":
+            return self._send(403, "falta cabecera")
+        path, _, query = self.path.partition("?")
+        cam_id = (urllib.parse.parse_qs(query).get("camara") or [""])[0]
+        cam = next((c for c in self.server.cams if c.id == cam_id), None)
+        if cam is None:
+            return self._send(404, "camara desconocida")
+        store = self.server.store
+        if path == "/api/prueba/iniciar":
+            if store.active_session(cam.id):
+                return self._send(409, "Ya hay una prueba en curso")
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(min(n, 4096)) or b"{}")
+            except ValueError:
+                return self._send(400, "Datos invalidos")
+            ok, text = self.server.connect_camera(cam, body)
+            if not ok:
+                return self._send(400, text)
+            sid = store.start_session(cam.id, cam.session_hours)
+            if sid is None:
+                return self._send(409, "Ya hay una prueba en curso")
+            log(f"[{cam.id}] prueba iniciada desde el panel ({cam.session_hours:g} h)")
+            return self._send(200, f"Conectado a {text}. Prueba iniciada.")
+        if path == "/api/prueba/detener":
+            sess = store.end_session(cam.id, "stopped")
+            if not sess:
+                return self._send(409, "no hay prueba en curso")
+            log(f"[{cam.id}] prueba dia {sess['day']} detenida desde el panel")
+            return self._send(200, "ok")
+        return self._send(404, "no encontrado")
 
     def end_headers(self):
         self.send_header("Cache-Control", "no-store")
@@ -289,22 +344,72 @@ def start_panel(s, env, store, cams, bind, port, agents=None):
     h = functools.partial(PanelHandler, directory=s.data_dir)
     srv = http.server.ThreadingHTTPServer((bind, port), h)
     srv.expected = f"{user}:{pw}"
-    state = {"t": 0}
-    lock = threading.Lock()
+    srv.store, srv.cams = store, cams
 
-    def refresh():
-        with lock:
-            if time.time() - state["t"] < 30:
-                return
-            meta = [(c, params_meta(s, c), {"mode": (ag.mode() if ag else c.operating_mode)})
-                    for c, ag in ((c, next((x for x in agents or [] if x.cam is c), None)) for c in cams)]
-            try:
-                report.build(s, store, meta)
-            except Exception as e:
-                log(f"error generando panel: {e}")
-            state["t"] = time.time()
-    srv.refresh = refresh
-    refresh()
+    env_path = env.get("__path__")
+
+    def current_env():
+        try:
+            return C.read_env(env_path) if env_path else env
+        except C.ConfigError:
+            return {}
+
+    def render(view):
+        e = current_env()
+        meta = []
+        for c in cams:
+            ag = next((x for x in agents or [] if x.cam is c), None)
+            st = {"connected": bool(ag and ag.stream and ag.stream.connected),
+                  "host": e.get(f"{c.env_prefix}_HOST"), "user": e.get(f"{c.env_prefix}_USER"),
+                  "has_pass": bool(e.get(f"{c.env_prefix}_PASS"))}
+            meta.append((c, params_meta(s, c), st))
+        return report.render(store, meta, view)
+    srv.render = render
+
+    def connect_camera(cam, body):
+        """Prueba IP/credenciales con UNA consulta y, si responden, las guarda y
+        las aplica al motor. Devuelve (ok, texto)."""
+        e = current_env()
+        host = str(body.get("host") or "").strip()
+        user = str(body.get("user") or "").strip()
+        pw = str(body.get("password") or "") or e.get(f"{cam.env_prefix}_PASS") or ""
+        if not C.HOST_RE.match(host) or not user or not pw or len(user) > 64 or len(pw) > 128:
+            return False, "Completar IP, usuario y contrasena validos"
+        scheme = e.get(f"{cam.env_prefix}_SCHEME") or "http"
+        test = isapi.Client(host, user, pw, scheme, timeout=(4, 8))
+        try:
+            r = test.get("/ISAPI/System/deviceInfo")
+        except isapi.IsapiError:
+            return False, f"La camara no responde en {host}. Revisar IP, cable o que este encendida."
+        if r.status_code == 401:
+            return False, ("Usuario o contrasena incorrectos. Ojo: la camara bloquea el usuario "
+                           "despues de varios intentos fallidos.")
+        if r.status_code != 200:
+            return False, f"La camara respondio HTTP {r.status_code}"
+        try:
+            root, _ = isapi.parse_xml(r.content)
+            model = (isapi.find(root, ["model"]).text or "").strip()
+            fw = (isapi.find(root, ["firmwareVersion"]).text or "").strip()
+        except Exception:
+            model, fw = "camara Hikvision", ""
+        if env_path:
+            C.write_env(env_path, {f"{cam.env_prefix}_HOST": host, f"{cam.env_prefix}_USER": user,
+                                   f"{cam.env_prefix}_PASS": pw, f"{cam.env_prefix}_SCHEME": scheme})
+        lock = os.path.join(s.data_dir, cam.id, "AUTH_LOCK")
+        if os.path.exists(lock):
+            os.remove(lock)
+        for ag in agents or []:
+            if ag.cam is cam:
+                ag.client.set_credentials(host, user, pw, scheme)
+                if ag.stream:
+                    ag.stream.client.set_credentials(host, user, pw, scheme)
+                store.set_state(cam.id, "suspended", None)
+                if not os.path.exists(os.path.join(s.data_dir, cam.id, "verified_params.json")):
+                    threading.Thread(target=_auto_discover, args=(s, current_env(), cam),
+                                     daemon=True).start()
+        log(f"[{cam.id}] camara configurada desde el panel: {host} ({model} {fw})")
+        return True, f"{model} {fw}".strip()
+    srv.connect_camera = connect_camera
     log(f"panel en http://{bind}:{port}/ (usuario {user})")
     return srv
 
@@ -425,7 +530,9 @@ def main():
     p.add_argument("--bind", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8090)
     p.set_defaults(f=cmd_run)
-    sp.add_parser("report").set_defaults(f=cmd_report)
+    p = sp.add_parser("report")
+    p.add_argument("--dia", default="todo", help="'todo' o id de prueba")
+    p.set_defaults(f=cmd_report)
     p = sp.add_parser("serve")
     p.add_argument("--bind", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8090)

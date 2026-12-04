@@ -174,13 +174,14 @@ class Agent:
             "insert into events (camera, ts, local, weekday, window, slot, lighting,"
             " direction, lane, plate, confidence, format_ok, validated, config_hash,"
             " experiment_id, metrics, diag, quality, crop_path, scene_path, event_type,"
-            " plate_type) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " plate_type, session_id) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             self.cam.id, ev["received_ts"], f"{dt:%Y-%m-%d %H:%M:%S}",
             dt.strftime("%A").lower(), win.name if win else None, self.cam.slot_at(dt),
             light, ev["direction"], ev["lane"], ev["plate"], ev["confidence"],
             int(quality.plate_format_ok(ev["plate"])), validated, self.current_hash,
             exp_id, json.dumps(metrics), ",".join(diag), quality.quality_score(pm),
-            paths.get("crop"), paths.get("scene"), ev["event_type"], ev["plate_type"])
+            paths.get("crop"), paths.get("scene"), ev["event_type"], ev["plate_type"],
+            (self.store.active_session(self.cam.id) or {}).get("id"))
         self.set_state("last_event_ts", ev["received_ts"])
 
     # ---------------------------------------------------------- escritura
@@ -357,8 +358,14 @@ class Agent:
         try:
             if mode == "production":
                 self._tick_production(win)
-            else:
-                self._tick_tuning(win, dt, supervised=(mode == "supervised"))
+                return
+            sess = self.store.active_session(self.cam.id)
+            if sess and time.time() >= sess["ends_ts"]:
+                self.store.end_session(self.cam.id, "finished")
+                self.log(f"prueba dia {sess['day']} terminada")
+                sess = None
+            # sin prueba activa no se experimenta: misma logica que fuera de ventana
+            self._tick_tuning(win if sess else None, dt, supervised=(mode == "supervised"))
         except isapi.AuthLockout as e:
             self.set_state("suspended", {"at": time.time(), "reason": str(e)})
         except isapi.IsapiError as e:
@@ -439,11 +446,12 @@ class Agent:
         old = self.current.get(key)
         exp_id = self.store.x(
             "insert into experiments (camera, window, slot, lighting, param, role, old_value,"
-            " new_value, hypothesis, base_hash, started_ts, status, day, result)"
-            " values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", self.cam.id, win.name,
+            " new_value, hypothesis, base_hash, started_ts, status, day, result, session_id)"
+            " values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", self.cam.id, win.name,
             self.cam.slot_at(self.now()), light, key, role, old, val, hyp,
             self.current_hash, time.time(), "running", today,
-            json.dumps({"baseline": base, "snapshot_before": snap}))
+            json.dumps({"baseline": base, "snapshot_before": snap}),
+            (self.store.active_session(self.cam.id) or {}).get("id"))
         self.apply(key, val, "experimento", exp_id)
         self.store.x("update experiments set new_hash=? where id=?", self.current_hash, exp_id)
         self.set_state("experiment", {

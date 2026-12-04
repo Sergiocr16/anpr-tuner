@@ -1,170 +1,154 @@
-"""Ranking de configuraciones, mejores lecturas, horario recomendado, problemas
-fisicos y panel HTML (archivo estatico en data/, sin servicios externos)."""
+"""Panel web: avance del afinado por bloque horario y por dia de prueba.
+
+Estilo tomado del panel /admin de aditum-gate (tokens, appbar, tarjetas,
+chips, tablas). Se genera en cada request desde la base; no usa recursos
+externos (el logo se sirve desde anpr_tuner/static).
+"""
 import html
 import json
-import math
-import os
 import time
-from collections import defaultdict
+from datetime import datetime
 
 from .engine import DEFAULT_WINDOW
 
-ROLE_COLS = ["zoom", "focus", "exposure_time", "gain", "iris", "wdr", "wdr_level",
-             "brightness", "contrast", "sharpness", "space_dnr", "time_dnr",
-             "day_night", "ir_brightness"]
+BLOCK_NAMES = {
+    "amanecer": "Amanecer", "manana_temprano": "Mañana temprano", "manana": "Mañana",
+    "mediodia": "Mediodía", "tarde": "Tarde", "tarde_baja": "Tarde baja",
+    "atardecer": "Atardecer", "noche": "Noche", "madrugada": "Madrugada",
+}
+BLOCK_LIGHT = {
+    "amanecer": "cambia de infrarrojo a color", "manana_temprano": "sol bajo, sombras largas",
+    "manana": "luz de día", "mediodia": "sol alto, posibles reflejos",
+    "tarde": "luz de día", "tarde_baja": "sol bajo lateral, posible contraluz",
+    "atardecer": "cambia de color a infrarrojo", "noche": "infrarrojo y faros",
+    "madrugada": "infrarrojo, poco tránsito",
+}
+ROLE_LABEL = {
+    "zoom": "Zoom", "focus": "Enfoque", "focus_mode": "Modo de enfoque",
+    "exposure_time": "Exposición (obturador)", "exposure_mode": "Modo de exposición",
+    "gain": "Ganancia", "gain_limit": "Límite de ganancia", "iris": "Iris",
+    "wdr": "WDR", "wdr_level": "Nivel WDR", "hlc_level": "HLC", "blc": "BLC",
+    "brightness": "Brillo", "contrast": "Contraste", "sharpness": "Nitidez",
+    "space_dnr": "Reducción de ruido espacial", "time_dnr": "Reducción de ruido temporal",
+    "dnr_level": "Reducción de ruido", "day_night": "Día/noche",
+    "day_night_sensitivity": "Sensibilidad día/noche", "supplement_light": "Luz suplementaria",
+    "ir_brightness": "Luz IR", "supplement_light_mode": "Modo de luz suplementaria",
+    "resolution_width": "Resolución", "fps": "Cuadros por segundo",
+    "bitrate": "Tasa de bits", "quality": "Calidad de video",
+}
 
-
-def wilson_low(k, n, z=1.64):
-    if not n:
-        return 0.0
-    p = k / n
-    d = 1 + z * z / n
-    c = p + z * z / (2 * n)
-    m = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
-    return (c - m) / d
-
-
-def rank_configs(store, cam):
-    """Por (ventana, iluminacion): configs ordenadas por cota inferior de Wilson
-    de la tasa de lecturas con formato valido (o precision si hay validacion)."""
-    rows = store.q(
-        "select window, lighting, config_hash h, count(*) n, sum(format_ok) fmt,"
-        " sum(plate<>'') reads, sum(validated=1) ok, sum(validated is not null) val,"
-        " avg(quality) q, count(distinct substr(local,1,10)) days,"
-        " avg(json_extract(metrics,'$.plate_w')) pw"
-        " from events where camera=? and window is not null group by 1,2,3",
-        cam.id)
-    groups = defaultdict(list)
-    for r in rows:
-        d = dict(r)
-        use_acc = d["val"] >= 10
-        k = d["ok"] if use_acc else d["fmt"]
-        n = d["val"] if use_acc else d["n"]
-        d["metric"] = "precision" if use_acc else "formato_valido"
-        d["rate"] = k / n if n else 0
-        d["score"] = wilson_low(k, n)
-        d["eligible"] = d["n"] >= cam.minimum_vehicle_samples
-        groups[(d["window"], d["lighting"])].append(d)
-    init_hash = store.stable(cam.id, DEFAULT_WINDOW)[0]
-    out = {}
-    for g, lst in groups.items():
-        lst.sort(key=lambda d: (d["eligible"], d["score"], d["q"] or 0), reverse=True)
-        init = next((d for d in lst if d["h"] == init_hash), None)
-        for d in lst:
-            d["delta_vs_initial"] = round(d["rate"] - init["rate"], 3) if init else None
-            kept = store.one("select count(*) c from experiments where camera=? and new_hash=?"
-                             " and status='kept'", cam.id, d["h"])["c"]
-            if d["eligible"] and d["days"] >= 2 and d["n"] >= 2 * cam.minimum_vehicle_samples:
-                d["confidence"] = "alta"
-            elif d["eligible"] and (d["days"] >= 2 or kept):
-                d["confidence"] = "media"
-            else:
-                d["confidence"] = "baja"
-        out[g] = lst
-    return out
-
-
-def select_best_reads(store, cam):
-    """Top-N lecturas por franja: lectura con formato valido (o validada), de
-    configuraciones con muestra suficiente, priorizando calidad de placa."""
-    elig = {r["config_hash"] for r in store.q(
-        "select config_hash, count(*) n from events where camera=? group by 1 having n>=?",
-        cam.id, cam.minimum_vehicle_samples)}
-    slots = [r["slot"] for r in store.q(
-        "select distinct slot from events where camera=? and slot is not null", cam.id)]
-    store.x("delete from best_reads where camera=?", cam.id)
-    for slot in slots:
-        rows = store.q("select * from events where camera=? and slot=? and plate<>''"
-                       " and (validated=1 or (validated is null and format_ok=1))",
-                       cam.id, slot)
-        rows = sorted(rows, key=lambda r: (r["validated"] == 1, r["config_hash"] in elig,
-                                           r["quality"] or 0), reverse=True)
-        seen_plates = set()
-        rank = 0
-        for r in rows:
-            if r["plate"] in seen_plates:
-                continue  # lecturas representativas: vehiculos distintos
-            seen_plates.add(r["plate"])
-            rank += 1
-            m = json.loads(r["metrics"] or "{}")
-            why = []
-            why.append("validada" if r["validated"] == 1 else "formato de placa valido")
-            if r["config_hash"] in elig:
-                why.append("config con muestra suficiente")
-            why.append(f"placa {m.get('plate_w', '?')}px, nitidez {m.get('sharp', '?')}, calidad {r['quality']:.2f}")
-            store.x("insert into best_reads values (?,?,?,?,?)", cam.id, slot, rank, r["id"], "; ".join(why))
-            if rank >= cam.best_results_to_keep:
-                break
-
-
-def role_values(params_meta, cfg):
-    out = {}
-    for k, v in (cfg or {}).items():
-        role = (params_meta.get(k) or {}).get("role")
-        if role and role not in out:
-            out[role] = v
-    return out
-
-
-def schedule(store, cam, params_meta, ranked):
-    rows = []
-    for w in cam.windows:
-        groups = [(g, lst) for g, lst in ranked.items() if g[0] == w.name]
-        for (win, light), lst in sorted(groups, key=lambda x: x[0][1] or ""):
-            best = next((d for d in lst if d["eligible"]), None)
-            rows.append({
-                "window": w.name, "hours": f"{w.start:%H:%M}-{w.end:%H:%M}",
-                "days": ",".join(d[:3] for d in w.days), "lighting": light,
-                "config": best["h"] if best else None,
-                "values": role_values(params_meta, store.config(best["h"])) if best else {},
-                "rate": best["rate"] if best else None, "n": best["n"] if best else 0,
-                "confidence": best["confidence"] if best else "sin datos",
-                "alt": lst[1]["h"] if len(lst) > 1 and lst[1]["eligible"] else None,
-                "backup": store.stable(cam.id, DEFAULT_WINDOW)[0],
-            })
-    return rows
-
-
-def physical_issues(store, cam, ranked):
-    out = []
-    for (win, light), lst in ranked.items():
-        best = next((d for d in lst if d["eligible"]), None)
-        if not best:
-            continue
-        if best["pw"] and best["pw"] < 90:
-            out.append(f"{win}/{light}: placa de {best['pw']:.0f}px de ancho con la mejor config "
-                       "(referencia de trabajo >=130px). Si el zoom ya esta al limite autorizado, "
-                       "hay que acercar el punto de captura o reubicar la camara.")
-        if best["rate"] < 0.6:
-            out.append(f"{win}/{light}: tasa {best['rate']:.0%} con la mejor config encontrada; "
-                       "revisar angulo, iluminacion y punto de captura en sitio.")
-    night = store.one("select count(*) n, avg(json_extract(metrics,'$.mean')) m,"
-                      " avg(json_extract(metrics,'$.scene_clip_hi')) c from events"
-                      " where camera=? and lighting='noche_ir'", cam.id)
-    if night["n"] and night["n"] >= 10 and (night["m"] or 255) < 50:
-        out.append("Noche: placas muy oscuras en modo IR. Posible IR insuficiente a esa distancia "
-                   "o reflejo de un objeto cercano al lente (reja/poste); revisar en sitio.")
-    no_crop = store.one("select count(*) n, sum(crop_path is null) nc from events where camera=?", cam.id)
-    if no_crop["n"] and no_crop["n"] >= 20 and no_crop["nc"] / no_crop["n"] > 0.3:
-        out.append(f"{no_crop['nc']} de {no_crop['n']} eventos sin recorte de placa: vehiculos sin placa "
-                   "visible (p.ej. motos vistas de frente) o region de captura mal ubicada.")
-    return out
-
-
-# ------------------------------------------------------------------ HTML
 CSS = """
-body{font:14px/1.45 system-ui,sans-serif;margin:0;background:#f6f7f9;color:#1d2330}
-header{background:#1d2330;color:#fff;padding:14px 24px}
-h1{font-size:18px;margin:0} h2{font-size:16px;margin:28px 0 8px} h3{font-size:14px;margin:18px 0 6px}
-main{padding:8px 24px 40px;max-width:1400px}
-table{border-collapse:collapse;background:#fff;width:100%;margin:6px 0}
-th,td{border-bottom:1px solid #e3e6eb;padding:5px 8px;text-align:left;vertical-align:top;font-variant-numeric:tabular-nums}
-th{background:#eef0f4;font-weight:600}
-.k{display:inline-block;background:#fff;border:1px solid #e3e6eb;border-radius:6px;padding:8px 12px;margin:4px 8px 4px 0}
-.k b{display:block;font-size:20px}
-.ok{color:#17803d}.bad{color:#b42318}.warn{color:#a15c07}
-img.c{height:48px;border:1px solid #ccd} img.s{width:240px;border:1px solid #ccd}
-.muted{color:#667085}
+:root{--bg:#f1f4f8;--card:#fff;--line:#e3e8f0;--line-2:#ccd5e2;--ink:#0d2440;--txt:#222e40;
+--mut:#5f6e85;--mut-2:#8593a8;--pri:#0d5fae;--pri-700:#0a4c8e;--pri-50:#e9f1fb;--ring:rgba(13,95,174,.28);
+--ok:#0c7a45;--ok-bg:#e4f4ea;--ok-line:#bce3cb;--err:#c22a1e;--err-bg:#fde8e6;--err-line:#f4c6c1;
+--warn:#8a5d00;--warn-bg:#fbf0d2;--warn-line:#ecd596;--radius:16px;--radius-sm:10px;
+--shadow-sm:0 1px 2px rgba(13,36,64,.05);
+--sans:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace}
+*{box-sizing:border-box}
+body{margin:0;color:var(--txt);font:15px/1.55 var(--sans);background:radial-gradient(1100px 480px at 50% -280px,#fff 0%,rgba(255,255,255,0) 72%),var(--bg);-webkit-font-smoothing:antialiased}
+.appbar{position:sticky;top:0;z-index:30;background:rgba(255,255,255,.85);backdrop-filter:saturate(1.4) blur(14px);-webkit-backdrop-filter:saturate(1.4) blur(14px);border-bottom:1px solid var(--line)}
+.appbar-inner{padding:13px 24px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.appbar img{height:26px;width:auto;display:block}
+.appbar .sep{width:1px;height:22px;background:var(--line-2)}
+.appbar .tag{font-size:12.5px;font-weight:600;color:var(--mut);letter-spacing:.02em}
+.appbar .spacer{flex:1}
+.appbar .who{font-size:13px;font-weight:700;color:var(--ink)}
+.wrap{max-width:1280px;margin:0 auto;padding:20px 24px 80px}
+h1{font-size:24px;line-height:1.2;letter-spacing:-.015em;font-weight:700;color:var(--ink);margin:0 0 6px}
+.sub{color:var(--mut);font-size:13.5px;margin:0;max-width:80ch}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:24px;margin-bottom:14px;box-shadow:var(--shadow-sm);min-width:0}
+h2{font-size:18px;font-weight:700;letter-spacing:-.01em;color:var(--ink);margin:0}
+h3{font-size:12px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--mut);margin:0 0 10px}
+.row{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+.spacer{flex:1}
+button{border:1px solid transparent;border-radius:var(--radius-sm);min-height:44px;padding:0 18px;font:600 14.5px/1 var(--sans);cursor:pointer;background:var(--pri);color:#fff;box-shadow:0 1px 2px rgba(13,36,64,.18)}
+button:hover{background:var(--pri-700)}
+button:focus-visible,a:focus-visible{outline:none;box-shadow:0 0 0 3px var(--ring)}
+button.danger{background:#fff;color:var(--err);border-color:var(--err-line);box-shadow:var(--shadow-sm)}
+button.danger:hover{background:var(--err-bg)}
+button:disabled{opacity:.5;cursor:default}
+.chip{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;padding:5px 12px 5px 11px;border-radius:999px;background:#eef2f8;color:var(--mut);border:1px solid var(--line);white-space:nowrap}
+.chip::before{content:"";width:7px;height:7px;border-radius:50%;background:#9aa6b8}
+.chip.ok{background:var(--ok-bg);color:var(--ok);border-color:var(--ok-line)}.chip.ok::before{background:var(--ok)}
+.chip.bad{background:var(--err-bg);color:var(--err);border-color:var(--err-line)}.chip.bad::before{background:var(--err)}
+.chip.warn{background:var(--warn-bg);color:var(--warn);border-color:var(--warn-line)}.chip.warn::before{background:var(--warn)}
+.chip.pri{background:var(--pri-50);color:var(--pri);border-color:#c7dbf3}.chip.pri::before{background:var(--pri)}
+.days{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 18px}
+.days a{text-decoration:none;font-size:13.5px;font-weight:600;color:var(--mut);padding:9px 14px;border-radius:10px;background:#fff;border:1px solid var(--line)}
+.days a:hover{color:var(--pri);background:#f4f9ff}
+.days a.active{background:var(--pri);color:#fff;border-color:var(--pri)}
+.days a small{font-weight:500;opacity:.8;margin-left:6px}
+.bar{height:10px;background:var(--pri-50);border-radius:6px;overflow:hidden;margin-top:8px}
+.bar>div{height:100%;background:var(--pri)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:18px 0 22px}
+.kpi{background:#f6f9fd;border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.t-label{font-size:11px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--mut-2)}
+.t-big{font-size:28px;font-weight:750;color:var(--ink);line-height:1.15;margin-top:4px;font-variant-numeric:tabular-nums}
+.t-big .arrow{color:var(--mut-2);font-weight:500}
+.t-big .ok{color:var(--ok)}.t-big .bad{color:var(--err)}
+.t-sub{font-size:12.5px;color:var(--mut);margin-top:3px}
+.steps{display:flex;gap:12px;overflow-x:auto;padding-bottom:6px;margin-bottom:22px}
+.step{flex:0 0 220px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#fff}
+.step.kept{border-color:var(--ok-line)}.step.run{border-color:var(--warn-line)}
+.shot{height:110px;background:#1c2433;display:flex;align-items:center;justify-content:center}
+.shot img{max-width:100%;max-height:110px;display:block;image-rendering:auto}
+.shot span{color:#9aa6b8;font-size:12px}
+.step .b{padding:10px 12px 12px}
+.step .k{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--mut-2)}
+.step .c{font-size:14px;font-weight:700;color:var(--ink);margin-top:2px;min-height:21px}
+.step .r{display:flex;justify-content:space-between;align-items:baseline;margin-top:6px}
+.step .r b{font-size:22px;color:var(--ink);font-variant-numeric:tabular-nums}
+.step .d{font-size:13px;font-weight:700}
+.cols{display:flex;flex-wrap:wrap;gap:24px}
+.cols>div{min-width:0}
+.tbl-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:var(--radius-sm)}
+.tbl{width:100%;border-collapse:separate;border-spacing:0;font-size:13.5px;background:#fff}
+.tbl th{text-align:left;font-size:10.5px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--mut);background:#f3f7fc;padding:9px 13px;border-bottom:1px solid var(--line)}
+.tbl td{padding:9px 13px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+.tbl tr:last-child td{border-bottom:0}
+.mono{font-family:var(--mono)}
+.chg{font-weight:700;color:var(--ink)}
+.same{color:var(--mut)}
+.list{margin:0;padding:0;list-style:none;font-size:13.5px}
+.list li{padding:9px 0;border-bottom:1px solid var(--line);display:flex;gap:12px;justify-content:space-between}
+.list li:last-child{border-bottom:0}
+.empty{color:var(--mut);font-size:13.5px;margin:14px 0 0}
+.note{background:var(--warn-bg);border:1px solid var(--warn-line);color:#5c3d00;border-radius:12px;padding:12px 14px;font-size:13.5px;margin-top:14px}
+.ok{color:var(--ok)}.bad{color:var(--err)}.warn{color:var(--warn)}
+.start{margin-top:18px}
+.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;align-items:end}
+label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bottom:6px}
+input{width:100%;min-height:44px;border:1px solid var(--line-2);border-radius:var(--radius-sm);padding:0 13px;color:var(--txt);background:#fff;font:15px/1.4 var(--sans)}
+input:focus{outline:none;border-color:var(--pri);box-shadow:0 0 0 3px var(--ring)}
+.msg{margin:10px 0 0;font-size:13.5px;font-weight:600;min-height:1em}
+"""
+
+JS = """
+async function startTest(ev, cam){
+  ev.preventDefault();
+  const f = ev.target, msg = f.querySelector('.msg'), btn = f.querySelector('button');
+  const body = {host: f.host.value.trim(), user: f.user.value.trim(), password: f.password.value};
+  btn.disabled = true; msg.className = 'msg'; msg.textContent = 'Probando la conexion con la camara...';
+  try {
+    const r = await fetch('/api/prueba/iniciar?camara=' + encodeURIComponent(cam), {method:'POST',
+      headers:{'X-Requested-With':'anpr-tuner','Content-Type':'application/json'}, body: JSON.stringify(body)});
+    const t = await r.text();
+    if (r.ok) { msg.className = 'msg ok'; msg.textContent = t; setTimeout(() => location.reload(), 1500); return false; }
+    msg.className = 'msg bad'; msg.textContent = t;
+  } catch (e) { msg.className = 'msg bad'; msg.textContent = 'Sin conexion con el panel'; }
+  btn.disabled = false;
+  return false;
+}
+async function act(url, ask){
+  if (ask && !confirm(ask)) return;
+  document.querySelectorAll('button[data-act]').forEach(b => b.disabled = true);
+  try {
+    const r = await fetch(url, {method:'POST', headers:{'X-Requested-With':'anpr-tuner'}});
+    if (!r.ok) alert('No se pudo: ' + (await r.text()));
+  } catch (e) { alert('Error de conexion'); }
+  location.reload();
+}
 """
 
 
@@ -172,163 +156,255 @@ def esc(x):
     return html.escape("" if x is None else str(x))
 
 
-def signed_pct(x):
-    return "-" if x is None else f"{x:+.1%}"
-
-
 def pct(x):
-    return "-" if x is None else f"{x:.0%}"
+    return "—" if x is None else f"{x * 100:.0f}%"
 
 
-def camera_html(store, cam, agent_state, params_meta, ranked, sched, issues):
-    h = []
-    st = lambda k, d=None: store.get_state(cam.id, k, d)
-    last = st("last_event_ts")
-    susp = st("suspended")
-    exp = st("experiment")
-    status = ("<span class=bad>SUSPENDIDO: %s</span>" % esc(susp["reason"])) if susp else (
-        "<span class=ok>activo</span>")
-    since = f"hace {int((time.time() - last) / 60)} min" if last else "nunca"
-    tot = store.one("select count(*) n, sum(plate<>'') r, sum(format_ok) f from events where camera=?", cam.id)
-    h.append(f"<h2>{esc(cam.id)} <span class=muted>{esc(cam.location)}</span></h2>")
-    h.append(f"<div><span class=k>Estado<b>{status}</b></span>"
-             f"<span class=k>Modo<b>{esc(agent_state.get('mode', cam.operating_mode))}</b></span>"
-             f"<span class=k>Ultimo evento<b>{since}</b></span>"
-             f"<span class=k>Eventos<b>{tot['n']}</b></span>"
-             f"<span class=k>Con texto<b>{pct((tot['r'] or 0) / tot['n'] if tot['n'] else None)}</b></span>"
-             f"<span class=k>Formato valido<b>{pct((tot['f'] or 0) / tot['n'] if tot['n'] else None)}</b></span>"
-             f"<span class=k>Experimento activo<b>{esc(exp['role'] + ': ' + str(exp['old']) + ' → ' + str(exp['new'])) if exp else 'ninguno'}</b></span></div>")
-    h.append("<p class=muted>'Con texto' = la camara devolvio una placa. 'Formato valido' = el texto "
-             "coincide con un formato de placa de Costa Rica (evidencia debil). Solo las validaciones "
-             "(placas de prueba o revision humana) miden precision real.</p>")
-    snaps = sorted(os.listdir(os.path.join(cam_dir(store, cam), "snapshots"))) if os.path.isdir(
-        os.path.join(cam_dir(store, cam), "snapshots")) else []
-    if snaps:
-        h.append(f"<h3>Imagen actual</h3><img class=s style='width:480px' src='{esc(cam.id)}/snapshots/{esc(snaps[-1])}'>")
-    if issues:
-        h.append("<h3>Problemas que requieren cambio fisico</h3><ul>" +
-                 "".join(f"<li class=warn>{esc(i)}</li>" for i in issues) + "</ul>")
-    # horario recomendado
-    h.append("<h3>Horario recomendado</h3><table><tr><th>Ventana</th><th>Dias</th><th>Horas</th>"
-             "<th>Iluminacion</th><th>Config</th>" + "".join(f"<th>{c}</th>" for c in ROLE_COLS
-                                                          if any(c in r['values'] for r in sched)) +
-             "<th>Tasa</th><th>n</th><th>Confianza</th><th>Alternativa</th><th>Respaldo</th></tr>")
-    cols = [c for c in ROLE_COLS if any(c in r["values"] for r in sched)]
-    for r in sched:
-        h.append(f"<tr><td>{esc(r['window'])}</td><td>{esc(r['days'])}</td><td>{esc(r['hours'])}</td>"
-                 f"<td>{esc(r['lighting'])}</td><td>{esc(r['config'] or '-')}</td>" +
-                 "".join(f"<td>{esc(r['values'].get(c, '-'))}</td>" for c in cols) +
-                 f"<td>{pct(r['rate'])}</td><td>{r['n']}</td><td>{esc(r['confidence'])}</td>"
-                 f"<td>{esc(r['alt'] or '-')}</td><td>{esc(r['backup'] or '-')}</td></tr>")
-    h.append("</table>")
-    # ranking
-    h.append("<h3>Configuraciones por ventana e iluminacion</h3><table><tr><th>Ventana</th><th>Luz</th>"
-             "<th>Puesto</th><th>Config</th><th>n</th><th>Dias</th><th>Tasa</th><th>Metrica</th>"
-             "<th>Δ vs inicial</th><th>Placa px</th><th>Calidad</th><th>Confianza</th></tr>")
-    for (w, l), lst in sorted(ranked.items(), key=lambda x: (x[0][0] or "", x[0][1] or "")):
-        for i, d in enumerate(lst[:3]):
-            label = ["mejor", "segunda", "respaldo"][i] if d["eligible"] else "muestra insuficiente"
-            h.append(f"<tr><td>{esc(w)}</td><td>{esc(l)}</td><td>{label}</td><td>{esc(d['h'])}</td>"
-                     f"<td>{d['n']}</td><td>{d['days']}</td><td>{pct(d['rate'])}</td><td>{d['metric']}</td>"
-                     f"<td>{signed_pct(d['delta_vs_initial'])}</td>"
-                     f"<td>{(d['pw'] or 0):.0f}</td><td>{(d['q'] or 0):.2f}</td><td>{d['confidence']}</td></tr>")
-    h.append("</table>")
-    # mejores lecturas
-    h.append("<h3>Mejores lecturas por franja</h3><table><tr><th>Franja</th><th>#</th><th>Hora</th>"
-             "<th>Placa</th><th>Recorte</th><th>Escena</th><th>Luz</th><th>Dir.</th><th>Config</th><th>Motivo</th></tr>")
-    for r in store.q("select b.slot, b.rank, b.reason, e.* from best_reads b join events e on e.id=b.event_id"
-                     " where b.camera=? order by b.slot, b.rank", cam.id):
-        h.append(f"<tr><td>{esc(r['slot'])}</td><td>{r['rank']}</td><td>{esc(r['local'])}</td>"
-                 f"<td><b>{esc(r['plate'])}</b></td><td>{img(cam, r['crop_path'], 'c')}</td>"
-                 f"<td>{img(cam, r['scene_path'], 's')}</td><td>{esc(r['lighting'])}</td>"
-                 f"<td>{esc(r['direction'])}</td><td>{esc(r['config_hash'])}</td><td>{esc(r['reason'])}</td></tr>")
-    h.append("</table>")
-    # por hora
-    h.append("<h3>Rendimiento por hora</h3><table><tr><th>Hora</th><th>n</th><th>Con texto</th>"
-             "<th>Formato valido</th><th>Placa px (med.)</th><th>Calidad</th><th>Luz dominante</th></tr>")
-    for r in store.q("select substr(local,12,2) hh, count(*) n, avg(plate<>'') r, avg(format_ok) f,"
-                     " avg(json_extract(metrics,'$.plate_w')) pw, avg(quality) q,"
-                     " (select lighting from events e2 where e2.camera=events.camera and substr(e2.local,12,2)=substr(events.local,12,2)"
-                     "  group by lighting order by count(*) desc limit 1) l"
-                     " from events where camera=? group by hh order by hh", cam.id):
-        h.append(f"<tr><td>{r['hh']}h</td><td>{r['n']}</td><td>{pct(r['r'])}</td><td>{pct(r['f'])}</td>"
-                 f"<td>{(r['pw'] or 0):.0f}</td><td>{(r['q'] or 0):.2f}</td><td>{esc(r['l'])}</td></tr>")
-    h.append("</table>")
-    # experimentos
-    h.append("<h3>Experimentos</h3><table><tr><th>#</th><th>Inicio</th><th>Ventana</th><th>Luz</th>"
-             "<th>Parametro</th><th>Cambio</th><th>Estado</th><th>Base</th><th>Prueba</th><th>Motivo</th><th>Antes / despues</th></tr>")
-    for r in store.q("select * from experiments where camera=? order by id desc limit 60", cam.id):
-        res = json.loads(r["result"] or "{}")
-        b, c = res.get("baseline") or {}, res.get("candidate") or {}
-        cls = {"kept": "ok", "reverted": "bad"}.get(r["status"], "warn")
-        snaps_html = img_abs(cam, res.get("snapshot_before")) + " " + img_abs(cam, res.get("snapshot_after"))
-        h.append(f"<tr><td>{r['id']}</td><td>{time.strftime('%m-%d %H:%M', time.localtime(r['started_ts']))}</td>"
-                 f"<td>{esc(r['window'])}</td><td>{esc(r['lighting'])}</td><td>{esc(r['role'])}</td>"
-                 f"<td>{esc(r['old_value'])} → {esc(r['new_value'])}</td><td class={cls}>{esc(r['status'])}</td>"
-                 f"<td>{pct(b.get('fmt_rate'))} (n={b.get('n', '-')})</td><td>{pct(c.get('fmt_rate'))} (n={c.get('n', '-')})</td>"
-                 f"<td>{esc(res.get('reason', r['hypothesis']))}</td><td>{snaps_html}</td></tr>")
-    h.append("</table>")
-    # config vigente
-    cur = store.one("select params from configs where camera=? order by first_seen desc limit 1", cam.id)
-    if cur:
-        cfg = json.loads(cur["params"])
-        h.append("<h3>Configuracion vigente (ultima leida)</h3><table><tr><th>Parametro</th><th>Rol</th><th>Valor</th></tr>" +
-                 "".join(f"<tr><td>{esc(k)}</td><td>{esc((params_meta.get(k) or {}).get('role'))}</td><td>{esc(v)}</td></tr>"
-                         for k, v in sorted(cfg.items())) + "</table>")
-    # ultimos eventos y fallidos
-    h.append("<h3>Ultimas capturas</h3><table><tr><th>Hora</th><th>Placa</th><th>Conf.</th><th>Recorte</th>"
-             "<th>Escena</th><th>Luz</th><th>Diagnostico</th></tr>")
-    for r in store.q("select * from events where camera=? order by ts desc limit 25", cam.id):
-        h.append(f"<tr><td>{esc(r['local'])}</td><td class={'ok' if r['format_ok'] else 'bad'}>{esc(r['plate'] or '(sin texto)')}</td>"
-                 f"<td>{esc(r['confidence'])}</td><td>{img(cam, r['crop_path'], 'c')}</td><td>{img(cam, r['scene_path'], 's')}</td>"
-                 f"<td>{esc(r['lighting'])}</td><td>{esc(r['diag'])}</td></tr>")
-    h.append("</table>")
-    h.append("<h3>Historial de cambios</h3><table><tr><th>Hora</th><th>Parametro</th><th>Antes</th><th>Nuevo</th>"
-             "<th>Releido</th><th>Origen</th><th>OK</th><th>Nota</th></tr>")
-    for r in store.q("select * from changes where camera=? order by id desc limit 80", cam.id):
-        h.append(f"<tr><td>{time.strftime('%m-%d %H:%M:%S', time.localtime(r['ts']))}</td><td>{esc(r['param'])}</td>"
-                 f"<td>{esc(r['old_value'])}</td><td>{esc(r['new_value'])}</td><td>{esc(r['read_back'])}</td>"
-                 f"<td>{esc(r['actor'])}</td><td class={'ok' if r['ok'] else 'bad'}>{'si' if r['ok'] else 'no'}</td><td>{esc(r['note'])}</td></tr>")
-    h.append("</table>")
-    return "\n".join(h)
+def fmt_ts(ts, with_date=True):
+    if not ts:
+        return "—"
+    d = datetime.fromtimestamp(ts)
+    return d.strftime("%d/%m %H:%M") if with_date else d.strftime("%H:%M")
 
 
-def cam_dir(store, cam):
-    return os.path.join(store.data_dir, cam.id)
+# ------------------------------------------------------------------ datos
+def _scope(view):
+    """Filtro SQL de sesion: 'todo' = todas las pruebas."""
+    if view == "todo":
+        return " and session_id is not null", []
+    return " and session_id=?", [view]
 
 
-def img(cam, rel, cls):
+def _stats(store, cam, h, block, view):
+    sq, sa = _scope(view)
+    r = store.one("select count(*) n, sum(format_ok) f, avg(json_extract(metrics,'$.plate_w')) pw"
+                  " from events where camera=? and config_hash=? and window=?" + sq,
+                  cam.id, h, block, *sa)
+    n = r["n"] or 0
+    return {"n": n, "rate": (r["f"] or 0) / n if n else None, "pw": r["pw"]}
+
+
+def _best_crop(store, cam, h, block, view, exp_id=None):
+    sq, sa = _scope(view)
+    extra, ea = ("", []) if exp_id is None else (" and experiment_id=?", [exp_id])
+    r = store.one("select crop_path, plate from events where camera=? and config_hash=? and window=?"
+                  " and crop_path is not null" + sq + extra +
+                  " order by format_ok desc, quality desc limit 1", cam.id, h, block, *sa, *ea)
+    return (r["crop_path"], r["plate"]) if r else (None, None)
+
+
+def block_data(store, cam, block, view, params_meta):
+    sq, sa = _scope(view)
+    exps = [dict(r) for r in store.q(
+        "select * from experiments where camera=? and window=? and status<>'rejected'" + sq +
+        " order by id", cam.id, block, *sa)]
+    n_events = store.one("select count(*) c from events where camera=? and window=?" + sq,
+                         cam.id, block, *sa)["c"]
+    if view == "todo":
+        init_hash = store.stable(cam.id, DEFAULT_WINDOW)[0]
+    elif exps:
+        init_hash = exps[0]["base_hash"]
+    else:
+        r = store.one("select config_hash from events where camera=? and window=?" + sq +
+                      " order by ts limit 1", cam.id, block, *sa)
+        init_hash = r["config_hash"] if r else None
+    init = _stats(store, cam, init_hash, block, view) if init_hash else {"n": 0, "rate": None, "pw": None}
+    crop, plate = _best_crop(store, cam, init_hash, block, view) if init_hash else (None, None)
+    steps = [{"kind": "init", "label": "Inicial", "change": "Configuración de partida",
+              "rate": init["rate"], "delta": None, "pw": init["pw"], "n": init["n"],
+              "crop": crop, "plate": plate}]
+    prev_rate = init["rate"]
+    best_hash, best = init_hash, init
+    dropped = []
+    for e in exps:
+        res = json.loads(e["result"] or "{}")
+        label = ROLE_LABEL.get(e["role"], e["role"] or e["param"])
+        change = f"{label} {e['old_value']} → {e['new_value']}"
+        if e["status"] in ("kept", "running"):
+            st = _stats(store, cam, e["new_hash"], block, view)
+            crop, plate = _best_crop(store, cam, e["new_hash"], block, view, e["id"])
+            rate = st["rate"]
+            steps.append({"kind": "kept" if e["status"] == "kept" else "run",
+                          "label": ("Mejora " + str(sum(1 for s in steps if s["kind"] == "kept") + 1))
+                          if e["status"] == "kept" else "En prueba",
+                          "change": change, "rate": rate,
+                          "delta": None if rate is None or prev_rate is None else rate - prev_rate,
+                          "pw": st["pw"], "n": st["n"], "crop": crop, "plate": plate,
+                          "target": cam.minimum_vehicle_samples})
+            if e["status"] == "kept":
+                prev_rate, best_hash, best = rate, e["new_hash"], st
+        else:
+            dropped.append({"change": change, "status": e["status"],
+                            "reason": res.get("reason") or "", "delta": res.get("delta")})
+    init_cfg = store.config(init_hash) or {} if init_hash else {}
+    best_cfg = store.config(best_hash) or {} if best_hash else {}
+    rows = []
+    for k in sorted(set(init_cfg) | set(best_cfg)):
+        role = (params_meta.get(k) or {}).get("role")
+        if not role:
+            continue
+        rows.append({"label": ROLE_LABEL.get(role, role), "a": init_cfg.get(k), "b": best_cfg.get(k)})
+    rows.sort(key=lambda r: (r["a"] == r["b"], r["label"]))
+    return {"n_events": n_events, "init": init, "best": best, "steps": steps,
+            "dropped": dropped, "cfg": rows, "changed": sum(r["a"] != r["b"] for r in rows)}
+
+
+# ------------------------------------------------------------------ HTML
+def _img(cam, rel, plate):
     if not rel:
-        return "-"
-    return f"<a href='{esc(cam.id)}/{esc(rel)}'><img class={cls} loading=lazy src='{esc(cam.id)}/{esc(rel)}'></a>"
+        return "<span>sin imagen</span>"
+    return f"<img src='/{esc(cam.id)}/{esc(rel)}' alt='Placa {esc(plate)}' loading=lazy>"
 
 
-def img_abs(cam, path):
-    if not path or path == "-":
+def _delta(d):
+    if d is None:
         return ""
-    rel = path.split(f"/{cam.id}/", 1)[-1]
-    return img(cam, rel, "c")
+    cls = "ok" if d > 0 else ("bad" if d < 0 else "")
+    return f"<span class='d {cls}'>{d * 100:+.0f} pts</span>"
 
 
-def build(settings, store, cams_meta):
-    """cams_meta: lista de (cam, params_meta, agent_state)."""
-    parts = []
-    summary = {}
-    for cam, params_meta, agent_state in cams_meta:
-        select_best_reads(store, cam)
-        ranked = rank_configs(store, cam)
-        sched = schedule(store, cam, params_meta, ranked)
-        issues = physical_issues(store, cam, ranked)
-        parts.append(camera_html(store, cam, agent_state, params_meta, ranked, sched, issues))
-        summary[cam.id] = {"schedule": sched, "issues": issues}
-    doc = (f"<!DOCTYPE html><html lang=es><meta charset=utf-8><meta http-equiv=refresh content=120>"
-           f"<title>ANPR tuner</title><style>{CSS}</style><header><h1>Optimizacion ANPR</h1>"
-           f"<div class=muted>Generado {time.strftime('%Y-%m-%d %H:%M:%S')}</div></header><main>"
-           + "\n".join(parts) + "</main></html>")
-    p = os.path.join(settings.data_dir, "index.html")
-    with open(p, "w") as f:
-        f.write(doc)
-    os.chmod(p, 0o600)
-    with open(os.path.join(settings.data_dir, "recommendation.json"), "w") as f:
-        json.dump(summary, f, indent=1, ensure_ascii=False, default=str)
-    return p
+def block_html(cam, w, data):
+    name = BLOCK_NAMES.get(w.name, w.name.replace("_", " ").capitalize())
+    light = BLOCK_LIGHT.get(w.name, "")
+    h = [f"<section class=card id='b-{esc(w.name)}'>"]
+    ini, best = data["init"], data["best"]
+    if data["n_events"] == 0:
+        badge = "<span class=chip>Sin vehículos todavía</span>"
+    elif any(s["kind"] == "run" for s in data["steps"]):
+        badge = "<span class='chip warn'>Probando un cambio</span>"
+    elif ini["rate"] is not None and best["rate"] is not None and best["rate"] > ini["rate"]:
+        badge = f"<span class='chip ok'>Mejoró {(best['rate'] - ini['rate']) * 100:+.0f} pts</span>"
+    else:
+        badge = "<span class='chip pri'>Midiendo</span>"
+    h.append(f"<div class=row><div><h2>{esc(name)}</h2><p class=sub>{w.start:%H:%M}–{w.end:%H:%M} · {esc(light)}</p></div>"
+             f"<span class=spacer></span>{badge}</div>")
+    if data["n_events"] == 0:
+        h.append("<p class=empty>Todavía no pasó ningún vehículo en este bloque durante la prueba seleccionada.</p></section>")
+        return "".join(h)
+    rate_cls = "ok" if (best["rate"] or 0) > (ini["rate"] or 0) else ""
+    px_cls = "ok" if (best["pw"] or 0) > (ini["pw"] or 0) + 5 else ""
+    h.append("<div class=kpis>")
+    h.append(f"<div class=kpi><div class=t-label>Placas leídas</div><div class=t-big>{pct(ini['rate'])} <span class=arrow>→</span> "
+             f"<span class={rate_cls}>{pct(best['rate'])}</span></div><div class=t-sub>Con texto de placa válido · inicial vs mejor</div></div>")
+    pw = lambda v: "—" if not v else f"{v:.0f} px"
+    h.append(f"<div class=kpi><div class=t-label>Tamaño de la placa</div><div class=t-big>{pw(ini['pw'])} <span class=arrow>→</span> "
+             f"<span class={px_cls}>{pw(best['pw'])}</span></div><div class=t-sub>Ancho del recorte · referencia ≥ 130 px</div></div>")
+    h.append(f"<div class=kpi><div class=t-label>Evidencia</div><div class=t-big>{data['n_events']}</div>"
+             f"<div class=t-sub>vehículos en este bloque · {data['changed']} parámetros cambiados</div></div></div>")
+    h.append("<h3>Cómo se ve la placa en cada mejora</h3><div class=steps>")
+    for s in data["steps"]:
+        cls = {"kept": "step kept", "run": "step run"}.get(s["kind"], "step")
+        sub = (f"{s['n']} de {s['target']} vehículos" if s["kind"] == "run"
+               else f"Placa {pw(s['pw'])} · {s['n']} veh.")
+        h.append(f"<div class='{cls}'><div class=shot>{_img(cam, s['crop'], s['plate'])}</div><div class=b>"
+                 f"<div class=k>{esc(s['label'])}</div><div class=c>{esc(s['change'])}</div>"
+                 f"<div class=r><b>{pct(s['rate'])}</b>{_delta(s['delta'])}</div>"
+                 f"<div class=t-sub>{esc(sub)}</div></div></div>")
+    h.append("</div><div class=cols>")
+    h.append("<div style='flex:3 1 440px'><h3>Inicial vs. mejor encontrada</h3>")
+    changed = [r for r in data["cfg"] if r["a"] != r["b"]]
+    if changed:
+        h.append("<div class=tbl-wrap><table class=tbl><tr><th>Parámetro</th><th>Inicial</th><th>Mejor</th></tr>")
+        for r in changed:
+            h.append(f"<tr><td>{esc(r['label'])}</td><td class='mono same'>{esc(r['a'])}</td>"
+                     f"<td class='mono chg'>{esc(r['b'])}</td></tr>")
+        h.append("</table></div>")
+        rest = len(data["cfg"]) - len(changed)
+        if rest:
+            h.append(f"<p class=t-sub>Los otros {rest} parámetros siguen igual que al inicio.</p>")
+    elif data["cfg"]:
+        h.append("<p class=empty>Todavía igual que al inicio: ningún cambio mejoró la lectura.</p>")
+    else:
+        h.append("<p class=empty>Sin parámetros verificados todavía.</p>")
+    h.append("</div><div style='flex:2 1 300px'><h3>Probado y descartado</h3>")
+    if data["dropped"]:
+        h.append("<ul class=list>")
+        for d in data["dropped"]:
+            what = {"reverted": "revertido", "inconclusive": "inconcluso", "error": "error"}.get(d["status"], d["status"])
+            dl = "" if d["delta"] is None else f"{d['delta'] * 100:+.0f} pts · "
+            cls = "bad" if d["status"] == "reverted" else "warn"
+            h.append(f"<li><span>{esc(d['change'])}</span><span class={cls} title='{esc(d['reason'])}'>{dl}{what}</span></li>")
+        h.append("</ul>")
+    else:
+        h.append("<p class=empty>Nada descartado.</p>")
+    h.append("</div></div></section>")
+    return "".join(h)
+
+
+def camera_html(store, cam, params_meta, status, view):
+    sess = store.active_session(cam.id)
+    sessions = store.sessions(cam.id)
+    h = []
+    # estado
+    chips = []
+    if status.get("connected"):
+        chips.append("<span class='chip ok'>Cámara en línea</span>")
+    else:
+        chips.append("<span class='chip bad'>Cámara sin conexión</span>")
+    last = store.get_state(cam.id, "last_event_ts")
+    chips.append(f"<span class=chip>Último vehículo: {fmt_ts(last)}</span>")
+    if store.get_state(cam.id, "suspended"):
+        chips.append("<span class='chip bad'>Afinado suspendido</span>")
+    verified = sum(1 for p in params_meta.values() if p.get("write_verified"))
+    h.append(f"<div class=card><div class=row><div><h1>Afinado de imagen ANPR</h1>"
+             f"<p class=sub>{esc(cam.location or cam.id)}</p></div><span class=spacer></span>{''.join(chips)}</div>")
+    # prueba
+    if sess:
+        el = time.time() - sess["started_ts"]
+        tot = sess["ends_ts"] - sess["started_ts"]
+        prog = max(0, min(100, el / tot * 100))
+        win = cam.window_at(datetime.now())
+        bname = BLOCK_NAMES.get(win.name, win.name) if win else "—"
+        h.append(f"<div style='margin-top:18px' class=row><div style='flex:1 1 360px'>"
+                 f"<div class=t-label>Prueba en curso</div><div style='font-size:18px;font-weight:700;color:var(--ink)'>"
+                 f"Día {sess['day']} · bloque actual: {esc(bname)}</div>"
+                 f"<div class=bar><div style='width:{prog:.1f}%'></div></div>"
+                 f"<div class=t-sub>Inició {fmt_ts(sess['started_ts'])} · termina {fmt_ts(sess['ends_ts'])}</div></div>"
+                 f"<button class=danger data-act onclick=\"act('/api/prueba/detener?camara={esc(cam.id)}',"
+                 f"'¿Detener la prueba? La cámara vuelve a su configuración inicial.')\">Detener prueba</button></div>")
+    else:
+        cid = esc(cam.id)
+        pw_hint = "dejar vacío para usar la guardada" if status.get("has_pass") else ""
+        h.append(f"<form class=start onsubmit=\"return startTest(event,'{cid}')\" autocomplete=off>"
+                 f"<div class=t-label>Sin prueba en curso</div>"
+                 f"<p class=t-sub style='font-size:13.5px;margin:2px 0 14px'>Una prueba dura {cam.session_hours:g} h y pasa "
+                 f"por todos los bloques del día; cada bloque busca su mejor configuración. Al terminar, la cámara "
+                 f"vuelve a su configuración inicial. Antes de empezar se prueba la conexión con estos datos.</p>"
+                 f"<div class=fields>"
+                 f"<div><label for='ip-{cid}'>IP de la cámara</label><input id='ip-{cid}' name=host required "
+                 f"value='{esc(status.get('host') or '')}' placeholder='192.168.1.64' inputmode=decimal></div>"
+                 f"<div><label for='us-{cid}'>Usuario</label><input id='us-{cid}' name=user required "
+                 f"value='{esc(status.get('user') or '')}'></div>"
+                 f"<div><label for='pw-{cid}'>Contraseña</label><input id='pw-{cid}' name=password type=password "
+                 f"placeholder='{pw_hint}' {'' if status.get('has_pass') else 'required'}></div>"
+                 f"<button type=submit data-act>Iniciar prueba de {cam.session_hours:g} h</button></div>"
+                 f"<p class=msg role=status></p></form>")
+    if verified == 0:
+        h.append("<div class=note>La cámara todavía no tiene parámetros verificados para escritura: "
+                 "una prueba solo medirá, sin cambiar la configuración.</div>")
+    h.append("</div>")
+    # selector de dia
+    h.append("<div class=days>")
+    h.append(f"<a href='?dia=todo' class='{'active' if view == 'todo' else ''}'>Todas las pruebas</a>")
+    for s in sessions:
+        st = {"running": "en curso", "finished": "completa", "stopped": "detenida"}.get(s["status"], s["status"])
+        act = "active" if str(view) == str(s["id"]) else ""
+        h.append(f"<a href='?dia={s['id']}' class='{act}'>Día {s['day']}<small>{fmt_ts(s['started_ts'])} · {st}</small></a>")
+    h.append("</div>")
+    for w in cam.windows:
+        h.append(block_html(cam, w, block_data(store, cam, w.name, view, params_meta)))
+    return "".join(h)
+
+
+def render(store, cams_meta, view="todo"):
+    """cams_meta: lista de (cam, params_meta, status_dict)."""
+    body = "".join(camera_html(store, c, pm, st, view) for c, pm, st in cams_meta)
+    who = " · ".join(esc(c.id) for c, _, _ in cams_meta)
+    return (f"<!DOCTYPE html><html lang=es><head><meta charset=utf-8>"
+            f"<meta name=viewport content='width=device-width,initial-scale=1'>"
+            f"<meta http-equiv=refresh content=120><title>Afinado ANPR · Aditum</title>"
+            f"<style>{CSS}</style></head><body>"
+            f"<header class=appbar><div class=appbar-inner><img src='/static/aditum-logo.png' alt='Aditum'>"
+            f"<span class=sep></span><span class=tag>ANPR · Afinado de imagen</span><span class=spacer></span>"
+            f"<span class=who>{who}</span></div></header>"
+            f"<main class=wrap>{body}</main><script>{JS}</script></body></html>")

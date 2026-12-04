@@ -44,6 +44,12 @@ create table if not exists best_reads (
   camera text, slot text, rank integer, event_id integer, reason text,
   primary key (camera, slot, rank)
 );
+create table if not exists sessions (
+  id integer primary key autoincrement,
+  camera text not null, day integer not null,
+  started_ts real not null, ends_ts real not null, ended_ts real,
+  status text not null          -- running finished stopped
+);
 create table if not exists state (
   camera text, key text, value text, primary key (camera, key)
 );
@@ -63,6 +69,10 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("pragma journal_mode=wal")
         self.db.executescript(SCHEMA)
+        for table in ("events", "experiments"):
+            cols = {r[1] for r in self.db.execute(f"pragma table_info({table})")}
+            if "session_id" not in cols:
+                self.db.execute(f"alter table {table} add column session_id integer")
         os.chmod(path, 0o600)
         self.lock = threading.RLock()  # hilo de eventos + hilo principal
 
@@ -130,3 +140,27 @@ class Store:
         d["fmt_rate"] = d["fmt"] / d["n"] if d["n"] else 0.0
         d["accuracy"] = d["ok"] / d["val"] if d["val"] else None
         return d
+
+    # --- pruebas (sesiones de un dia) ---
+    def active_session(self, cam):
+        r = self.one("select * from sessions where camera=? and status='running'"
+                     " order by id desc limit 1", cam)
+        return dict(r) if r else None
+
+    def start_session(self, cam, hours):
+        if self.active_session(cam):
+            return None
+        day = (self.one("select max(day) d from sessions where camera=?", cam)["d"] or 0) + 1
+        now = time.time()
+        return self.x("insert into sessions (camera, day, started_ts, ends_ts, status)"
+                      " values (?,?,?,?, 'running')", cam, day, now, now + hours * 3600)
+
+    def end_session(self, cam, status):
+        s = self.active_session(cam)
+        if s:
+            self.x("update sessions set status=?, ended_ts=? where id=?", status, time.time(), s["id"])
+        return s
+
+    def sessions(self, cam):
+        return [dict(r) for r in self.q("select * from sessions where camera=? order by id", cam)]
+

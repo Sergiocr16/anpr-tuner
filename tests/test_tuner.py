@@ -183,6 +183,7 @@ cameras:
         self.store = Store(os.path.join(self.s.data_dir, "t.db"))
         self.fake = FakeCamera()
         self.ag = Agent(self.s, self.cam, self.store, self.fake, lambda m: None)
+        self.sid = self.store.start_session("cam1", 24)
 
     def feed(self, n, read_ok):
         for i in range(n):
@@ -219,16 +220,110 @@ cameras:
         self.assertEqual(r["status"], "reverted")
         self.assertEqual(self.ag.read_current(force=True)[exp["key"]], exp["old"])
 
-    def test_report(self):
+    def test_write_env(self):
+        p = os.path.join(self.tmp, "e.env")
+        with open(p, "w") as f:
+            f.write("# comentario\nA=1\nCAM_X_PASS=vieja\n")
+        C.write_env(p, {"CAM_X_PASS": "nueva", "CAM_X_HOST": "10.0.0.2"})
+        txt = open(p).read()
+        self.assertIn("# comentario", txt)
+        self.assertIn("A=1", txt)
+        self.assertIn("CAM_X_PASS=nueva", txt)
+        self.assertNotIn("vieja", txt)
+        self.assertEqual(os.stat(p).st_mode & 0o777, 0o600)
+        self.assertTrue(C.HOST_RE.match("192.168.68.100"))
+        self.assertFalse(C.HOST_RE.match("1.2.3.4/../x"))
+
+    def test_no_session_no_experiment(self):
+        self.store.end_session("cam1", "stopped")
+        self.ag.tick()
+        self.feed(12, lambda i: i % 2 == 0)
+        self.ag.tick()
+        self.assertIsNone(self.ag.state("experiment"))
+
+    def test_session_expiry_restores_initial(self):
+        exp = self.start_experiment()
+        self.store.x("update sessions set ends_ts=? where id=?", time.time() - 1, self.sid)
+        self.ag.tick()
+        self.assertIsNone(self.store.active_session("cam1"))
+        self.assertIsNone(self.ag.state("experiment"))
+        self.assertEqual(self.ag.read_current(force=True)[exp["key"]], exp["old"])
+        st = self.store.one("select status from sessions where id=?", self.sid)["status"]
+        self.assertEqual(st, "finished")
+
+    def test_second_day_numbering(self):
+        self.store.end_session("cam1", "finished")
+        sid2 = self.store.start_session("cam1", 24)
+        self.assertEqual(self.store.one("select day from sessions where id=?", sid2)["day"], 2)
+        self.assertIsNone(self.store.start_session("cam1", 24))  # una a la vez
+
+    def test_panel(self):
         from anpr_tuner import report
-        self.start_experiment()
+        exp = self.start_experiment()
         self.feed(30, lambda i: True)
         self.ag.tick()
-        p = report.build(self.s, self.store, [(self.cam, self.params, {"mode": "commissioning"})])
-        html = open(p).read()
-        self.assertIn("Horario recomendado", html)
-        self.assertIn("ABC123", html)
-        self.assertIn("kept", html)
+        for view in ("todo", str(self.sid)):
+            page = report.render(self.store, [(self.cam, self.params, {"connected": True})], view)
+            self.assertIn("Cómo se ve la placa en cada mejora", page)
+            self.assertIn("Mejora 1", page)
+            self.assertIn("Día 1", page)
+            self.assertIn("Detener prueba", page)
+
+    def test_http_endpoints(self):
+        import base64, threading, urllib.request, urllib.error
+        import tuner
+        envp = os.path.join(self.tmp, ".env")
+        with open(envp, "w") as f:
+            f.write("PANEL_USER=u\nPANEL_PASS=clave1234\n")
+        os.chmod(envp, 0o600)
+        srv = tuner.start_panel(self.s, {"PANEL_USER": "u", "PANEL_PASS": "clave1234", "__path__": envp},
+                                self.store, [self.cam], "127.0.0.1", 0)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        port = srv.server_address[1]
+        auth = "Basic " + base64.b64encode(b"u:clave1234").decode()
+
+        def call(path, method="GET", headers=None):
+            req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method,
+                                         headers=headers or {})
+            try:
+                with urllib.request.urlopen(req) as r:
+                    return r.status
+            except urllib.error.HTTPError as e:
+                return e.code
+        try:
+            self.assertEqual(call("/"), 401)
+            self.assertEqual(call("/", headers={"Authorization": auth}), 200)
+            self.assertEqual(call("/t.db", headers={"Authorization": auth}), 404)
+            self.assertEqual(call("/api/prueba/detener?camara=cam1", "POST",
+                                  {"Authorization": auth}), 403)  # sin cabecera anti-CSRF
+            h = {"Authorization": auth, "X-Requested-With": "anpr-tuner"}
+            self.assertEqual(call("/api/prueba/iniciar?camara=cam1", "POST", h), 409)  # ya hay una
+            self.assertEqual(call("/api/prueba/detener?camara=cam1", "POST", h), 200)
+            # camara inexistente: no inicia la prueba
+            real_connect = srv.connect_camera
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/prueba/iniciar?camara=cam1", method="POST",
+                headers=dict(h, **{"Content-Type": "application/json"}),
+                data=json.dumps({"host": "127.0.0.1:9", "user": "a", "password": "b"}).encode())
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                urllib.request.urlopen(req)
+            self.assertEqual(cm.exception.code, 400)
+            self.assertIn("no responde", cm.exception.read().decode())
+            self.assertIsNone(self.store.active_session("cam1"))
+            # camara que responde (simulada)
+            seen = {}
+            srv.connect_camera = lambda cam, body: (seen.update(body) or True, "iDS-TEST")
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/prueba/iniciar?camara=cam1", method="POST",
+                headers=dict(h, **{"Content-Type": "application/json"}),
+                data=json.dumps({"host": "10.0.0.5", "user": "admin", "password": "x"}).encode())
+            with urllib.request.urlopen(req) as r:
+                self.assertEqual(r.status, 200)
+            self.assertEqual(seen["host"], "10.0.0.5")
+            self.assertEqual(self.store.active_session("cam1")["day"], 2)
+            self.assertTrue(callable(real_connect))
+        finally:
+            srv.shutdown()
 
 
 if __name__ == "__main__":

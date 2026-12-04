@@ -89,6 +89,13 @@ class Client:
         self._fails = 0
         self.s = requests.Session()
 
+    def set_credentials(self, host, user, password, scheme="http"):
+        """Cambia camara/credenciales en caliente (prueba iniciada desde el panel)."""
+        self.base = f"{scheme}://{host}"
+        self.auth = HTTPDigestAuth(user, password)
+        self._fails = 0
+        self.s = requests.Session()
+
     def _check_lock(self):
         if self.lock_file and os.path.exists(self.lock_file):
             raise AuthLockout("candado de autenticacion activo: verificar credenciales "

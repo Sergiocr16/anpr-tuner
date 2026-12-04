@@ -56,6 +56,29 @@ python3 -I tuner.py run --serve      # motor + panel en un solo proceso
 (`exposure_time`, `gain`, `zoom`, …). Si un rol falta o es incorrecto, se puede
 fijar con `"role_override"` en ese archivo.
 
+## Pruebas desde el panel
+
+El panel pide la **IP de la cámara, el usuario y la contraseña** y prueba la
+conexión con una sola consulta antes de guardarlos en `.env`. Una consulta
+fallida no consume más intentos. Después corre una **prueba de 24 h**
+(`session_hours`) que recorre todos los bloques del día:
+
+| Bloque | Horario | Luz |
+|---|---|---|
+| amanecer | 05:00–06:30 | infrarrojo → color |
+| manana_temprano | 06:30–08:30 | sol bajo |
+| manana | 08:30–10:30 | día |
+| mediodia | 10:30–13:00 | sol alto, reflejos |
+| tarde | 13:00–15:30 | día |
+| tarde_baja | 15:30–17:00 | sol lateral, contraluz |
+| atardecer | 17:00–18:30 | color → infrarrojo |
+| noche | 18:30–21:00 | infrarrojo + faros |
+| madrugada | 21:00–05:00 | infrarrojo, poco tránsito |
+
+Cada prueba queda como Día 1, Día 2, …. La siguiente prueba parte de la mejor
+configuración que encontró la anterior en cada bloque. Sin prueba activa la
+cámara vuelve a su configuración inicial y el motor solo observa.
+
 ## Modos (`operating_mode`)
 
 | Modo | Qué hace |
