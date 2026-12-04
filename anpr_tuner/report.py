@@ -466,7 +466,8 @@ def backups_html(store, cam, params_meta):
                 btn = (f"<button class=danger data-act onclick=\"act('/api/respaldo/restaurar?camara={cid}"
                        f"&id={esc(b['id'])}','¿Volver la cámara a este respaldo? Pasa a ser la "
                        f"configuración inicial.')\">Restaurar</button>")
-            h.append(f"<tr><td class=mono>{fmt_ts(b['at'])}</td><td class=mono>{esc(b['active_scene'])}</td>"
+            note = f"<br><small class=t-sub>{esc(b['note'])}</small>" if b.get("note") else ""
+            h.append(f"<tr><td class=mono>{fmt_ts(b['at'])}{note}</td><td class=mono>{esc(b['active_scene'])}</td>"
                      f"<td>{esc(SCHEDULE_LABEL.get(b['schedule_mode'], b['schedule_mode']))}</td>"
                      f"<td>{btn}</td></tr>")
         h.append("</table></div>")
