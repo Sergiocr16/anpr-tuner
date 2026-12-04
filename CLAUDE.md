@@ -126,7 +126,8 @@ probar contra la `data/` ni el `.env` reales.
 
 - Cada cámara es una entrada en `cameras.yaml`. Tiene su propio prefijo en
   `.env`, su `data/<id>/`, sus pruebas, sus respaldos y su modo de tránsito. El
-  panel las muestra todas en la misma página.
+  panel muestra una pestaña por cámara (`?camara=<id>`) y otra para agregar
+  (`?camara=__nueva`).
 - **Agregar cámara** (`POST /api/camara/agregar`, solo con `run --serve`): hace
   una consulta a `deviceInfo`. Si responde, agrega al final de `cameras.yaml`
   una copia de la primera cámara (bloques, grupos, límites y modo; sin
