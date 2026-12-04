@@ -45,8 +45,9 @@ def low_traffic_on(store, cam):
 
 
 def session_hours(store, cam):
-    """Duracion de una prueba nueva: en bajo transito, varios dias."""
-    return cam.low_traffic_session_hours if low_traffic_on(store, cam) else cam.session_hours
+    """Duracion de una prueba: siempre session_hours (un dia). En bajo transito
+    un experimento sin decidir pasa a la prueba siguiente (pausado)."""
+    return cam.session_hours
 
 
 def num(v):
@@ -710,12 +711,15 @@ class Agent:
     def _tick_tuning(self, win, dt, supervised, active=True):
         exp = self.state("experiment")
         if not active:
-            # sin prueba no se experimenta: se cierran el activo y los pausados
+            # sin prueba no se experimenta. En bajo transito el experimento sin
+            # decidir queda en pausa y sigue en la prueba del dia siguiente
             win = None
-            if exp:
+            if exp and exp.get("lt"):
+                self._park(exp)
+                exp = None
+            elif exp:
                 self._finish(exp, force=True)
                 exp = None
-            self._drop_paused("la prueba terminó")
         if not win:
             if exp and exp.get("lt"):
                 self._park(exp)
@@ -968,15 +972,20 @@ class Agent:
         paused[exp["unit"]] = dict(exp, paused_at=time.time())
         self.set_state("paused_experiments", paused)
         self.set_state("experiment", None)
-        self.log(f"EXPERIMENTO {exp['id']} en pausa hasta volver al grupo {exp['unit']}")
+        self.log(f"EXPERIMENTO {exp['id']} en pausa hasta volver al grupo {exp['unit']} con prueba en curso")
 
     def _resume(self, exp):
         paused = self.state("paused_experiments") or {}
         paused.pop(exp["unit"], None)
         target = self.store.config(exp["new_hash"])
-        if not target:
+        row = self.store.one("select status from experiments where id=?", exp["id"])
+        if not row or row["status"] != "running":  # dia borrado o cerrado a mano
             self.set_state("paused_experiments", paused)
-            return self._close_paused(exp, "config del experimento no encontrada")
+            return None
+        if not target or exp["base_hash"] != self.store.stable(self.cam.id, exp["windows"][0])[0]:
+            # la base cambio (p.ej. se restauro un respaldo): ya no es comparable
+            self.set_state("paused_experiments", paused)
+            return self._close_paused(exp, "la configuración de partida cambió")
         exp = dict(exp, warm_until=time.time() + self._stab(exp["role"]))
         exp.pop("paused_at", None)
         self.set_state("experiment", exp)  # antes de escribir: un error lo cierra y revierte
@@ -1000,9 +1009,9 @@ class Agent:
 
     def shutdown(self):
         """Al detener el motor: un experimento de bajo transito se pausa (sigue
-        al volver a arrancar); uno normal se cierra."""
+        cuando haya prueba en curso); uno normal se cierra."""
         exp = self.state("experiment")
-        if exp and exp.get("lt") and self.store.active_session(self.cam.id):
+        if exp and exp.get("lt"):
             self._park(exp)
         elif exp:
             self._finish(exp, force=True)

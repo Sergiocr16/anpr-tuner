@@ -680,22 +680,42 @@ class TestLowTraffic(TestEngine):
         self.assertEqual(self.ag.read_current(force=True)[exp["key"]], exp["new"])
         self.assertEqual(self.status(exp), "running")
 
-    def test_shutdown_parks_and_stop_closes(self):
+    def test_carries_over_to_next_day(self):
         exp = self.start_lt(["ABC123", ""] * 4)
         self.ag.shutdown()
         self.assertIn("g1", self.ag.state("paused_experiments"))
         self.assertEqual(self.status(exp), "running")
-        self.store.end_session("cam1", "stopped")
+        self.store.end_session("cam1", "finished")
+        self.ag.tick()  # sin prueba: camara a la inicial, experimento en pausa
+        self.assertEqual(self.status(exp), "running")
+        self.assertEqual(self.ag.read_current(force=True)[exp["key"]], exp["old"])
+        self.feed_plates(["ABC123"] * 3)  # sin prueba: no cuentan
+        self.store.start_session("cam1", 24)
+        self.ag.tick()  # dia siguiente: se reanuda
+        self.assertEqual(self.ag.state("experiment")["id"], exp["id"])
+        self.assertEqual(self.ag.read_current(force=True)[exp["key"]], exp["new"])
+        e = self.ag.state("experiment")
+        e["warm_until"] = 0  # saltar estabilizacion
+        self.ag.set_state("experiment", e)
+        self.feed_plates(["ABC123"] * 8)
+        self.ag.tick()
+        self.assertEqual(self.status(exp), "kept")
+
+    def test_changed_base_drops_paused(self):
+        exp = self.start_lt(["ABC123", ""] * 4)
+        self.win = "b"
+        self.ag.tick()
+        self.store.set_stable("cam1", "a", "otro", {"x": 1})  # p.ej. respaldo restaurado
+        self.win = "a"
         self.ag.tick()
         self.assertEqual(self.status(exp), "inconclusive")
-        self.assertFalse(self.ag.state("paused_experiments"))
-        self.assertEqual(self.ag.read_current(force=True)[exp["key"]], exp["old"])
+        self.assertIsNone(self.ag.state("experiment"))
 
     def test_auto_mode_and_session_length(self):
         from anpr_tuner.engine import session_hours
         self.cam.low_traffic = "auto"
         self.assertTrue(self.ag.low_traffic())  # sin datos: bajo transito
-        self.assertEqual(session_hours(self.store, self.cam), 168)
+        self.assertEqual(session_hours(self.store, self.cam), 24)  # siempre un dia
         self.ag._lt = None
         self.cam.low_traffic_per_day = 1
         self.feed_plates(["ABC123"] * 5)

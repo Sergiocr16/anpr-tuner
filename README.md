@@ -87,7 +87,8 @@ Con menos de 150 vehículos al día (`low_traffic: auto`) el motor pasa a
 - Decide con **8 carros por lado** en cuanto la diferencia es clara. Si no lo
   es, sigue juntando hasta 40 carros o 5 días.
 - El experimento se **pausa** fuera de su grupo y sigue al volver.
-- Una prueba dura **7 días**.
+- La prueba sigue durando **un día**. Si termina sin decidir un cambio, ese
+  experimento queda en pausa y sigue en la prueba del día siguiente.
 
 El afinado toma semanas en vez de un día, pero cada cambio conservado está
 respaldado por datos.

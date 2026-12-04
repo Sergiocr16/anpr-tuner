@@ -612,8 +612,8 @@ def camera_html(store, cam, params_meta, status, view):
                  f"<div class=t-sub>Inició {fmt_ts(sess['started_ts'])} · termina {fmt_ts(sess['ends_ts'])}</div>"
                  + (f"<div class=t-sub>Bajo tránsito: los bloques se afinan juntos por luz "
                     f"({esc(', '.join(cam.light_groups) or 'sin grupos')}). Cada cambio se decide con al menos "
-                    f"{cam.low_traffic_min_samples} carros por lado y puede tardar varios días: se pausa fuera "
-                    f"de su grupo y sigue al volver.</div>" if lt else "") + "</div>"
+                    f"{cam.low_traffic_min_samples} carros por lado: se pausa fuera de su grupo y sigue al volver. "
+                    f"Si el día termina sin decidirlo, sigue en la prueba del día siguiente.</div>" if lt else "") + "</div>"
                  f"<button class=danger data-act onclick=\"act('/api/prueba/detener?camara={esc(cam.id)}',"
                  f"'¿Detener la prueba? La cámara vuelve a su configuración inicial.')\">Detener prueba</button></div>")
     else:

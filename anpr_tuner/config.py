@@ -78,14 +78,14 @@ class Camera:
     # (light_groups: grupo -> ventanas) en vez de por ventana, se mide con
     # lecturas confirmadas por repeticion (residentes) y se decide en cuanto la
     # diferencia es clara. Un experimento puede durar varios dias: se pausa al
-    # salir de su grupo y se reanuda al volver. "auto" = activo si pasan menos
+    # salir de su grupo (o al terminar la prueba del dia) y se reanuda al
+    # volver, en esa prueba o en la siguiente. "auto" = activo si pasan menos
     # de low_traffic_per_day vehiculos por dia (ultimos 7 dias).
     low_traffic: str = "auto"
     low_traffic_per_day: int = 150
     low_traffic_min_samples: int = 8
     low_traffic_max_samples: int = 40
     low_traffic_max_days: float = 5
-    low_traffic_session_hours: float = 168
     light_groups: dict = field(default_factory=dict)
 
     def group_of(self, wname):
@@ -214,7 +214,6 @@ def load(path):
             low_traffic_min_samples=int(c.get("low_traffic_min_samples", 8)),
             low_traffic_max_samples=int(c.get("low_traffic_max_samples", 40)),
             low_traffic_max_days=float(c.get("low_traffic_max_days", 5)),
-            low_traffic_session_hours=float(c.get("low_traffic_session_hours", 168)),
             light_groups=groups,
             baseline_samples=int(c.get("baseline_samples",
                                        c.get("minimum_vehicle_samples", 30))),

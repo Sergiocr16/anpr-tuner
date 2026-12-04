@@ -159,10 +159,11 @@ vehículos/día en los últimos 7 días; el motor lo guarda en `state.low_traffi
   `low_traffic_max_days`; después queda inconcluso y se revierte.
 - **Pausa:** fuera de su grupo el experimento pasa a `state.paused_experiments`
   y la cámara vuelve a la estable del bloque. Al volver al grupo se reanuda. Al
-  detener el motor también se pausa (`Agent.shutdown`). Si la prueba termina,
-  se cierran como inconclusos.
-- Una prueba dura `low_traffic_session_hours` (168 h) en este modo
-  (`engine.session_hours`).
+  detener el motor también se pausa (`Agent.shutdown`).
+- La prueba dura siempre `session_hours` (un día). Al terminar, el experimento
+  sin decidir queda en pausa y se reanuda en la prueba siguiente, salvo que la
+  config de partida haya cambiado (respaldo restaurado), el día se haya
+  borrado o pasen `low_traffic_max_days`.
 
 ### Horario de escenas de la cámara
 
