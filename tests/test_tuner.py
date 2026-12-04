@@ -138,6 +138,18 @@ class TestEvents(unittest.TestCase):
         self.assertEqual(ev["plate"], "ABC123")
         self.assertEqual(ev["confidence"], 97)
         self.assertEqual(parts[1][1], img)
+        rect_xml = (b'<EventNotificationAlert><eventType>ANPR</eventType><ANPR><line>1</line>'
+                    b'<pictureInfoList><pictureInfo><type>detectionPicture</type><plateRect><X>0</X>'
+                    b'<Y>0</Y><width>0</width><height>0</height></plateRect><vehicelRect><X>512</X>'
+                    b'<Y>58</Y><width>240</width><height>325</height></vehicelRect></pictureInfo>'
+                    b'</pictureInfoList></ANPR></EventNotificationAlert>')
+        ev2 = events.parse_event(rect_xml, "application/xml")
+        self.assertEqual(ev2["vehicle_rect"]["X"], "512")
+        self.assertEqual(ev2["lane"], "1")
+        cam = C.Camera("c", "", "P", [], lane_x=(0.0, 450.0))
+        self.assertFalse(cam.in_lane(ev2["vehicle_rect"]))
+        self.assertTrue(cam.in_lane({"X": "27", "width": "290"}))
+        self.assertTrue(cam.in_lane(None))
 
         # lectura sin esperar a juntar el bloque completo (raw.read1)
         class Raw:
@@ -291,6 +303,18 @@ cameras:
             self.assertFalse(os.path.exists(os.path.join(self.ag.dir, c)))
         self.assertFalse(any(f.endswith("-scene.jpg") for _, _, fs in
                              os.walk(os.path.join(self.ag.dir, "captures")) for f in fs))
+
+    def test_other_lane_ignored(self):
+        self.cam.lane_x = (0.0, 450.0)
+        self.ag.read_current(force=True)
+        base = {"received_ts": time.time(), "plate": "", "confidence": 0, "direction": "forward",
+                "lane": "1", "plate_type": "", "event_type": "anpr", "pictures": [],
+                "images": {"vehiclePicture": jpeg(400, 300, 100, False)}}
+        self.ag.on_event(dict(base, vehicle_rect={"X": "512", "Y": "58", "width": "240", "height": "325"}))
+        self.ag.on_event(dict(base, vehicle_rect={"X": "27", "Y": "54", "width": "290", "height": "325"}))
+        rows = self.store.q("select ignored from events order by id")
+        self.assertEqual([r["ignored"] for r in rows], ["otro carril", None])
+        self.assertEqual(self.store.stats("cam1", self.ag.current_hash)["n"], 1)
 
     def test_no_session_no_experiment(self):
         self.store.end_session("cam1", "stopped")

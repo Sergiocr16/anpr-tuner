@@ -70,6 +70,21 @@ class Camera:
     default_max_step_fraction: float = 0.10  # paso max = 10% del rango real
     baseline_samples: int = 30  # vehiculos de linea base por franja
     session_hours: float = 24  # duracion de una prueba iniciada desde el panel
+    # zona del carril: rango del centro horizontal del vehiculo en la foto de
+    # deteccion (coordenadas 0-1000 de la camara). Fuera = otro carril: se
+    # guarda pero no cuenta para las metricas. None = todo cuenta.
+    lane_x: tuple = None
+
+    def in_lane(self, vrect):
+        if not self.lane_x or not vrect:
+            return True
+        try:
+            cx = float(vrect["X"]) + float(vrect["width"]) / 2
+        except (KeyError, ValueError, TypeError):
+            return True
+        if float(vrect.get("width") or 0) <= 0:
+            return True
+        return self.lane_x[0] <= cx <= self.lane_x[1]
 
     def may_change(self, param):
         return self.operating_mode in ("commissioning", "production", "supervised") and (
@@ -138,6 +153,11 @@ def load(path):
         mode = c.get("operating_mode", "observation")
         if mode not in MODES:
             raise ConfigError(f"{cid}: operating_mode debe ser uno de {MODES}")
+        lane_x = c.get("lane_x")
+        if lane_x is not None:
+            if not (isinstance(lane_x, list) and len(lane_x) == 2 and 0 <= lane_x[0] < lane_x[1] <= 1000):
+                raise ConfigError(f"{cid}: lane_x debe ser [min, max] dentro de 0-1000")
+            lane_x = (float(lane_x[0]), float(lane_x[1]))
         prefix = c.get("env_prefix") or ("CAM_" + re.sub(r"\W", "_", cid).upper())
         cams.append(Camera(
             id=cid, location=c.get("location", ""),
@@ -155,6 +175,7 @@ def load(path):
             auto_rollback_drop=float(c.get("auto_rollback_drop", 0.20)),
             default_max_step_fraction=float(c.get("default_max_step_fraction", 0.10)),
             session_hours=float(c.get("session_hours", 24)),
+            lane_x=lane_x,
             baseline_samples=int(c.get("baseline_samples",
                                        c.get("minimum_vehicle_samples", 30))),
         ))

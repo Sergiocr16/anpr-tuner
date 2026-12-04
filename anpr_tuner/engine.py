@@ -285,6 +285,7 @@ class Agent:
         except Exception:
             pass
         light = quality.lighting(sm, dt.hour)
+        ignored = None if self.cam.in_lane(ev.get("vehicle_rect")) else "otro carril"
         diag = quality.diagnose(pm)
         if not ev["plate"]:
             diag.append("_sin_lectura")
@@ -315,14 +316,14 @@ class Agent:
             "insert into events (camera, ts, local, weekday, window, slot, lighting,"
             " direction, lane, plate, confidence, format_ok, validated, config_hash,"
             " experiment_id, metrics, diag, quality, crop_path, scene_path, event_type,"
-            " plate_type, session_id) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " plate_type, session_id, ignored) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             self.cam.id, ev["received_ts"], f"{dt:%Y-%m-%d %H:%M:%S}",
             dt.strftime("%A").lower(), win.name if win else None, self.cam.slot_at(dt),
             light, ev["direction"], ev["lane"], ev["plate"], ev["confidence"],
             int(quality.plate_format_ok(ev["plate"])), validated, self.current_hash,
             exp_id, json.dumps(metrics), ",".join(diag), quality.quality_score(pm),
             paths.get("crop"), paths.get("scene"), ev["event_type"], ev["plate_type"],
-            (self.store.active_session(self.cam.id) or {}).get("id"))
+            (self.store.active_session(self.cam.id) or {}).get("id"), ignored)
         self.set_state("last_event_ts", ev["received_ts"])
 
     # ---------------------------------------------------------- escritura
@@ -459,7 +460,7 @@ class Agent:
     def plan(self, win, light):
         """Elige (key, valor, hipotesis) segun diagnosticos recientes e historial."""
         rows = self.store.q(
-            "select diag from events where camera=? and config_hash=? and window=?"
+            "select diag from events where camera=? and config_hash=? and window=? and ignored is null"
             " and lighting=? order by ts desc limit ?", self.cam.id, self.current_hash,
             win.name, light, self.cam.baseline_samples)
         counts = {}
@@ -632,7 +633,7 @@ class Agent:
     def _dominant_lighting(self, win):
         r = self.store.one(
             "select lighting, count(*) c from (select lighting from events where camera=?"
-            " and window=? order by ts desc limit 15) group by lighting order by c desc limit 1",
+            " and window=? and ignored is null order by ts desc limit 15) group by lighting order by c desc limit 1",
             self.cam.id, win.name)
         return r["lighting"] if r else "desconocida"
 
@@ -675,7 +676,7 @@ class Agent:
         base = self.store.stats(cam.id, exp["base_hash"], window=exp["window"],
                                 lighting=exp["lighting"], since=time.time() - 7 * 86400)
         same_light = self.store.one(
-            "select count(*) c from events where experiment_id=? and lighting=?",
+            "select count(*) c from events where experiment_id=? and lighting=? and ignored is null",
             exp["id"], exp["lighting"])["c"]
         metric = "fmt_rate"
         if base["val"] >= 10 and new["val"] >= 10:

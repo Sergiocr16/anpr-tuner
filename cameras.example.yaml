@@ -31,6 +31,12 @@ cameras:
     # configuracion inicial y el motor solo observa.
     session_hours: 24
 
+    # Zona del carril: rango del centro horizontal del vehiculo en la foto de
+    # deteccion (coordenadas 0-1000 de la camara). Un vehiculo fuera de este
+    # rango (otro carril) se guarda pero no cuenta para las metricas.
+    # Ajustar con los eventos reales (vehicelRect en data/<id>/raw_events/).
+    # lane_x: [0, 560]
+
     interval_minutes: 30           # franjas de analisis dentro de cada ventana
     minimum_vehicle_samples: 30    # vehiculos minimos para evaluar una config
     baseline_samples: 30           # vehiculos de linea base antes de experimentar

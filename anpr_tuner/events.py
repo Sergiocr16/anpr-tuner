@@ -87,9 +87,11 @@ def _xml_fields(body):
     pics = []
     for pi in root.iter("pictureInfo"):
         d = {c.tag: (c.text or "").strip() for c in pi if len(c) == 0}
-        rect = pi.find("AbsoluteHigh") or pi.find("plateRect") or pi.find("Rect")
-        if rect is not None:
-            d["rect"] = {c.tag: (c.text or "").strip() for c in rect}
+        for key, tags in (("rect", ("AbsoluteHigh", "plateRect", "Rect")),
+                          ("vehicle_rect", ("vehicelRect", "vehicleRect"))):  # vehicel: asi lo escribe la camara
+            rect = next((pi.find(t) for t in tags if pi.find(t) is not None), None)
+            if rect is not None:
+                d[key] = {c.tag: (c.text or "").strip() for c in rect}
         pics.append(d)
     return flat, pics
 
@@ -134,7 +136,8 @@ def parse_event(body, ctype):
         "plate_type": str(flat.get("plateType", "") or ""),
         "plate_color": str(flat.get("plateColor", "") or ""),
         "vehicle_type": str(flat.get("vehicleType", "") or ""),
-        "lane": str(flat.get("laneNo", flat.get("driveChan", "")) or ""),
+        "lane": str(flat.get("laneNo", flat.get("driveChan", flat.get("line", ""))) or ""),
+        "vehicle_rect": next((p["vehicle_rect"] for p in pics if p.get("vehicle_rect")), None),
         "pictures": pics,
         "images": {},  # nombre -> bytes, se completa con las partes jpeg
     }

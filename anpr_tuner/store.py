@@ -73,6 +73,9 @@ class Store:
             cols = {r[1] for r in self.db.execute(f"pragma table_info({table})")}
             if "session_id" not in cols:
                 self.db.execute(f"alter table {table} add column session_id integer")
+        cols = {r[1] for r in self.db.execute("pragma table_info(events)")}
+        if "ignored" not in cols:  # motivo por el que no cuenta (p.ej. otro carril)
+            self.db.execute("alter table events add column ignored text")
         os.chmod(path, 0o600)
         self.lock = threading.RLock()  # hilo de eventos + hilo principal
 
@@ -125,7 +128,7 @@ class Store:
     def stats(self, cam, h, window=None, lighting=None, since=None, experiment_id=None):
         sql = ("select count(*) n, sum(plate<>'') reads, sum(format_ok) fmt,"
                " sum(validated=1) ok, sum(validated is not null) val,"
-               " avg(quality) q from events where camera=? and config_hash=?")
+               " avg(quality) q from events where camera=? and config_hash=? and ignored is null")
         a = [cam, h]
         for col, v in (("window", window), ("lighting", lighting), ("experiment_id", experiment_id)):
             if v is not None:

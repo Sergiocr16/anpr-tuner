@@ -187,7 +187,7 @@ def _scope(view):
 def _stats(store, cam, h, block, view):
     sq, sa = _scope(view)
     r = store.one("select count(*) n, sum(format_ok) f, avg(json_extract(metrics,'$.plate_w')) pw"
-                  " from events where camera=? and config_hash=? and window=?" + sq,
+                  " from events where camera=? and config_hash=? and window=? and ignored is null" + sq,
                   cam.id, h, block, *sa)
     n = r["n"] or 0
     return {"n": n, "rate": (r["f"] or 0) / n if n else None, "pw": r["pw"]}
@@ -197,7 +197,7 @@ def _best_crop(store, cam, h, block, view, exp_id=None):
     sq, sa = _scope(view)
     extra, ea = ("", []) if exp_id is None else (" and experiment_id=?", [exp_id])
     r = store.one("select crop_path, plate from events where camera=? and config_hash=? and window=?"
-                  " and crop_path is not null" + sq + extra +
+                  " and crop_path is not null and ignored is null" + sq + extra +
                   " order by format_ok desc, quality desc limit 1", cam.id, h, block, *sa, *ea)
     return (r["crop_path"], r["plate"]) if r else (None, None)
 
@@ -207,8 +207,10 @@ def block_data(store, cam, block, view, params_meta):
     exps = [dict(r) for r in store.q(
         "select * from experiments where camera=? and window=? and status<>'rejected'" + sq +
         " order by id", cam.id, block, *sa)]
-    n_events = store.one("select count(*) c from events where camera=? and window=?" + sq,
-                         cam.id, block, *sa)["c"]
+    n_events = store.one("select count(*) c from events where camera=? and window=?"
+                         " and ignored is null" + sq, cam.id, block, *sa)["c"]
+    n_ignored = store.one("select count(*) c from events where camera=? and window=?"
+                          " and ignored is not null" + sq, cam.id, block, *sa)["c"]
     if view == "todo":
         init_hash = store.stable(cam.id, DEFAULT_WINDOW)[0]
     elif exps:
@@ -255,7 +257,7 @@ def block_data(store, cam, block, view, params_meta):
         rows.append({"label": ROLE_LABEL.get(role, role), "a": _cfg_val(init_cfg.get(k), role),
                      "b": _cfg_val(best_cfg.get(k), role)})
     rows.sort(key=lambda r: (r["a"] == r["b"], r["label"]))
-    return {"n_events": n_events, "init": init, "best": best, "steps": steps,
+    return {"n_events": n_events, "n_ignored": n_ignored, "init": init, "best": best, "steps": steps,
             "dropped": dropped, "cfg": rows, "changed": sum(r["a"] != r["b"] for r in rows)}
 
 
@@ -300,7 +302,9 @@ def block_html(cam, w, data):
     h.append(f"<div class=kpi><div class=t-label>Tamaño de la placa</div><div class=t-big>{pw(ini['pw'])} <span class=arrow>→</span> "
              f"<span class={px_cls}>{pw(best['pw'])}</span></div><div class=t-sub>Ancho del recorte · referencia ≥ 130 px</div></div>")
     h.append(f"<div class=kpi><div class=t-label>Evidencia</div><div class=t-big>{data['n_events']}</div>"
-             f"<div class=t-sub>vehículos en este bloque · {data['changed']} parámetros cambiados</div></div></div>")
+             f"<div class=t-sub>vehículos en este bloque · {data['changed']} parámetros cambiados"
+             + (f" · {data['n_ignored']} de otro carril no cuentan" if data.get("n_ignored") else "")
+             + "</div></div></div>")
     h.append("<h3>Cómo se ve la placa en cada mejora</h3><div class=steps>")
     for s in data["steps"]:
         cls = {"kept": "step kept", "run": "step run"}.get(s["kind"], "step")
