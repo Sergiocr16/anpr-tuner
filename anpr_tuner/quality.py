@@ -127,6 +127,42 @@ def quality_score(pm, target_w=TARGET_PLATE_WIDTH):
     return round(0.35 * size + 0.25 * sharp + 0.15 * expo + 0.15 * contrast + 0.10 * noise, 4)
 
 
+def lane_lines(raw):
+    """Documento vehicleDetect -> lineas de carril [((x1,y1),(x2,y2)), ...] en
+    coordenadas 0-1000. None si no hay al menos 2 lineas de 2 puntos."""
+    from . import isapi
+    root, _ = isapi.parse_xml(raw)
+    lines = []
+    for lane in root.iter("Lane"):
+        pts = [(float(c.find("positionX").text), float(c.find("positionY").text))
+               for c in lane.iter("RegionCoordinates")]
+        if len(pts) != 2 or pts[0][1] == pts[1][1]:
+            return None
+        lines.append(tuple(pts))
+    return lines if len(lines) >= 2 else None
+
+
+def _x_at(line, y):
+    (x1, y1), (x2, y2) = line
+    return x1 + (x2 - x1) * (y - y1) / (y2 - y1)
+
+
+def in_lane_zone(lines, vrect):
+    """Punto inferior central del vehiculo (donde toca el piso) entre la primera
+    y la ultima linea de carril de la camara. Sin datos: cuenta."""
+    if not lines or not vrect:
+        return True
+    try:
+        x, y, w, h = (float(vrect[k]) for k in ("X", "Y", "width", "height"))
+    except (KeyError, ValueError, TypeError):
+        return True
+    if w <= 0 or h <= 0:
+        return True
+    bx, by = x + w / 2, y + h
+    xs = sorted(_x_at(l, by) for l in lines)
+    return xs[0] <= bx <= xs[-1]
+
+
 def split_images(images, pictures):
     """Identifica recorte de placa y escena entre las imagenes del evento."""
     if not images:

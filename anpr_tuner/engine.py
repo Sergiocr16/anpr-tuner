@@ -70,6 +70,8 @@ class Agent:
         self.params = self._load_params()
         for p in self.params.values():
             client.writable_paths.add(p["path"])
+        self.lane_lines = None  # lineas de carril del VCA de la camara
+        self.lanes_read = 0
         self.current = {}
         self.actual = {}  # valores leidos tal cual (sin normalizar por el horario)
         self.current_hash = None
@@ -164,6 +166,22 @@ class Agent:
                 self.apply(k, v, actor)
                 n += 1
         return n
+
+    def _read_lanes(self):
+        """Solo lectura: lineas de carril del VCA (zona valida del carril)."""
+        self.lanes_read = time.time()
+        if self.cam.lane_x:
+            return
+        try:
+            r = self.client.get("/ISAPI/Traffic/channels/1/vehicleDetect")
+            lines = quality.lane_lines(r.content) if r.status_code == 200 else None
+        except (isapi.IsapiError, AttributeError, ValueError) as e:
+            self.log(f"no se pudieron leer las lineas de carril: {e}")
+            return
+        if lines != self.lane_lines:
+            self.log(f"zona del carril (VCA de la camara): {len(lines)} lineas" if lines
+                     else "la camara no define lineas de carril: todos los vehiculos cuentan")
+        self.lane_lines = lines
 
     def _disk_ok(self):
         try:
@@ -285,7 +303,10 @@ class Agent:
         except Exception:
             pass
         light = quality.lighting(sm, dt.hour)
-        ignored = None if self.cam.in_lane(ev.get("vehicle_rect")) else "otro carril"
+        vr = ev.get("vehicle_rect")
+        ok_lane = (self.cam.in_lane(vr) if self.cam.lane_x
+                   else quality.in_lane_zone(self.lane_lines, vr))
+        ignored = None if ok_lane else "otro carril"
         diag = quality.diagnose(pm)
         if not ev["plate"]:
             diag.append("_sin_lectura")
@@ -517,6 +538,8 @@ class Agent:
         if win and time.time() - self.last_snapshot > 600:
             self.save_snapshot("periodica")
             self.last_snapshot = time.time()
+        if time.time() - self.lanes_read > 1800:
+            self._read_lanes()
         if time.time() - self.state("last_cleanup", 0) > 86400:
             try:
                 self.cleanup()

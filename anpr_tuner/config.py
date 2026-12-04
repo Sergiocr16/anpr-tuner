@@ -70,9 +70,9 @@ class Camera:
     default_max_step_fraction: float = 0.10  # paso max = 10% del rango real
     baseline_samples: int = 30  # vehiculos de linea base por franja
     session_hours: float = 24  # duracion de una prueba iniciada desde el panel
-    # zona del carril: rango del centro horizontal del vehiculo en la foto de
-    # deteccion (coordenadas 0-1000 de la camara). Fuera = otro carril: se
-    # guarda pero no cuenta para las metricas. None = todo cuenta.
+    # zona del carril manual: rango del centro horizontal del vehiculo
+    # (coordenadas 0-1000). Sin lane_x se usan las lineas de carril del VCA de
+    # la camara. Fuera = otro carril: se guarda pero no cuenta.
     lane_x: tuple = None
 
     def in_lane(self, vrect):

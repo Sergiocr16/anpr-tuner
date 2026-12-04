@@ -31,10 +31,10 @@ cameras:
     # configuracion inicial y el motor solo observa.
     session_hours: 24
 
-    # Zona del carril: rango del centro horizontal del vehiculo en la foto de
-    # deteccion (coordenadas 0-1000 de la camara). Un vehiculo fuera de este
-    # rango (otro carril) se guarda pero no cuenta para las metricas.
-    # Ajustar con los eventos reales (vehicelRect en data/<id>/raw_events/).
+    # Zona del carril: por defecto se usan las lineas de carril del VCA de la
+    # camara (Traffic/vehicleDetect). Un vehiculo cuyo punto inferior central
+    # queda fuera de ellas (otro carril) se guarda pero no cuenta en las
+    # metricas. Alternativa manual: rango del centro horizontal (0-1000).
     # lane_x: [0, 560]
 
     interval_minutes: 30           # franjas de analisis dentro de cada ventana

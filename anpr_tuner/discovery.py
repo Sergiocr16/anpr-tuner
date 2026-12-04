@@ -41,6 +41,8 @@ PROBES = [
     ("ptzAbsoluteZoomFocus", "/ISAPI/PTZCtrl/channels/1/zoomFocus",
      "/ISAPI/PTZCtrl/channels/1/zoomFocus/capabilities"),
     ("trafficCapabilities", "/ISAPI/Traffic/capabilities", None),
+    # VCA: lineas de carril (solo lectura; define la zona valida del carril)
+    ("vehicleDetect", "/ISAPI/Traffic/channels/1/vehicleDetect", None),
     ("trafficChannelCapabilities", "/ISAPI/Traffic/channels/1/capabilities", None),
     ("eventCapabilities", "/ISAPI/Event/capabilities", None),
     ("eventChannelCapabilities", "/ISAPI/Event/channels/capabilities", None),

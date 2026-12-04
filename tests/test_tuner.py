@@ -194,6 +194,29 @@ class TestSplitImages(unittest.TestCase):
         self.assertIs(sc, scene)
 
 
+VD_XML = b"""<VehicleDetectCfg xmlns="http://www.hikvision.com/ver20/XMLSchema"><LaneList size="2">
+<Lane><laneId>1</laneId><RegionCoordinatesList><RegionCoordinates><positionX>151</positionX>
+<positionY>0</positionY></RegionCoordinates><RegionCoordinates><positionX>1</positionX>
+<positionY>669</positionY></RegionCoordinates></RegionCoordinatesList></Lane>
+<Lane><laneId>2</laneId><RegionCoordinatesList><RegionCoordinates><positionX>855</positionX>
+<positionY>17</positionY></RegionCoordinates><RegionCoordinates><positionX>169</positionX>
+<positionY>870</positionY></RegionCoordinates></RegionCoordinatesList></Lane>
+</LaneList></VehicleDetectCfg>"""
+
+
+class TestLaneZone(unittest.TestCase):
+    def test_camera_lines(self):
+        lines = quality.lane_lines(VD_XML)
+        self.assertEqual(len(lines), 2)
+        r = lambda x, y, w, h: {"X": str(x), "Y": str(y), "width": str(w), "height": str(h)}
+        # vehiculos reales de la primera camara (2026-12-03)
+        self.assertTrue(quality.in_lane_zone(lines, r(27, 54, 290, 325)))
+        self.assertTrue(quality.in_lane_zone(lines, r(265, 128, 240, 325)))
+        self.assertFalse(quality.in_lane_zone(lines, r(512, 58, 240, 325)))  # otro carril
+        self.assertTrue(quality.in_lane_zone(None, r(512, 58, 240, 325)))
+        self.assertTrue(quality.in_lane_zone(lines, None))
+
+
 class TestEngine(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -315,6 +338,15 @@ cameras:
         rows = self.store.q("select ignored from events order by id")
         self.assertEqual([r["ignored"] for r in rows], ["otro carril", None])
         self.assertEqual(self.store.stats("cam1", self.ag.current_hash)["n"], 1)
+
+    def test_other_lane_by_camera_lines(self):
+        self.ag.lane_lines = quality.lane_lines(VD_XML)
+        self.ag.read_current(force=True)
+        base = {"received_ts": time.time(), "plate": "", "confidence": 0, "direction": "forward",
+                "lane": "1", "plate_type": "", "event_type": "anpr", "pictures": [],
+                "images": {"vehiclePicture": jpeg(400, 300, 100, False)}}
+        self.ag.on_event(dict(base, vehicle_rect={"X": "512", "Y": "58", "width": "240", "height": "325"}))
+        self.assertEqual(self.store.one("select ignored from events")["ignored"], "otro carril")
 
     def test_no_session_no_experiment(self):
         self.store.end_session("cam1", "stopped")
