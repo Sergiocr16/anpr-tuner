@@ -90,7 +90,7 @@ cámara con ISAPI habilitado.
 ```bash
 sudo apt install -y python3-requests python3-yaml python3-numpy python3-pil
 git clone <url-del-repo-privado> ~/anpr-tuner && cd ~/anpr-tuner
-cp .env.example .env && chmod 600 .env        # completar PANEL_USER / PANEL_PASS
+cp .env.example .env && chmod 600 .env        # PANEL_USER / PANEL_PASS opcionales
 cp cameras.example.yaml cameras.yaml          # id, ubicación, bloques, modo
 python3 -m unittest discover -s tests         # pruebas sin red
 ```
@@ -109,7 +109,7 @@ kill $(pgrep -f "^python3 -I tuner.py run")
 while pgrep -f "^python3 -I tuner.py run" >/dev/null; do sleep 1; done
 ```
 
-Abrí `http://127.0.0.1:8090` (usuario y contraseña de `.env`):
+Abrí `http://127.0.0.1:8090`. Sin `PANEL_USER`/`PANEL_PASS` en `.env` abre directo; si se definen, pide ese usuario y contraseña:
 
 1. **Iniciar prueba de 24 h:** pide IP, usuario y contraseña de la cámara,
    prueba la conexión y, si responde, los guarda e inicia la prueba.
@@ -124,7 +124,9 @@ solo observa.
 
 El panel escucha solo en la Pi. Para verlo desde afuera, agregá en RemoteIoT
 un mapeo **TCP** hacia `127.0.0.1:8090`, aparte de cualquier otro servicio
-del equipo. Va sin cifrar: quitá el mapeo cuando termine la puesta en marcha.
+del equipo. **Antes, definí `PANEL_USER` y `PANEL_PASS`** en `.env`: sin ellos el panel
+queda abierto a cualquiera con el enlace. Va sin cifrar: quitá el mapeo cuando
+termine la puesta en marcha.
 
 ### Comandos
 
@@ -165,7 +167,8 @@ sudo systemctl daemon-reload && sudo systemctl enable --now anpr-tuner
 | Configuración de la instalación | `cameras.yaml` | No (se versiona `cameras.example.yaml`) |
 | Placas, imágenes, base, log, respaldos de la cámara | `data/` (permisos 700) | No |
 
-El panel exige usuario y contraseña. Solo publica la página y las imágenes;
+El panel pide usuario y contraseña solo si se definen en `.env` (por defecto, uso
+local sin login). Solo publica la página y las imágenes;
 nunca la base, los XML de la cámara, los respaldos ni el log. Nada se envía a
 servicios externos.
 

@@ -220,6 +220,17 @@ cameras:
         self.assertEqual(r["status"], "reverted")
         self.assertEqual(self.ag.read_current(force=True)[exp["key"]], exp["old"])
 
+    def test_panel_without_login(self):
+        import threading, urllib.request
+        import tuner
+        srv = tuner.start_panel(self.s, {}, self.store, [self.cam], "127.0.0.1", 0)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}/") as r:
+                self.assertEqual(r.status, 200)
+        finally:
+            srv.shutdown()
+
     def test_write_env(self):
         p = os.path.join(self.tmp, "e.env")
         with open(p, "w") as f:

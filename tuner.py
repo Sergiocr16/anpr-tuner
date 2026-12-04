@@ -249,6 +249,8 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
     IMAGES = re.compile(r"^/[\w.-]+/(captures/\d{8}|snapshots)/[\w.-]+\.jpg$")
 
     def _authorized(self):
+        if not self.server.expected:
+            return True  # panel sin login (PANEL_USER/PANEL_PASS vacios en .env)
         h = self.headers.get("Authorization", "")
         if not h.startswith("Basic "):
             return False
@@ -339,11 +341,11 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
 
 def start_panel(s, env, store, cams, bind, port, agents=None):
     user, pw = env.get("PANEL_USER"), env.get("PANEL_PASS")
-    if not user or not pw or len(pw) < 8:
-        raise C.ConfigError("definir PANEL_USER y PANEL_PASS (>=8 caracteres) en .env")
+    if (user or pw) and (not user or not pw or len(pw) < 8):
+        raise C.ConfigError("PANEL_USER y PANEL_PASS: ambos vacios (sin login) o ambos definidos (>=8 caracteres)")
     h = functools.partial(PanelHandler, directory=s.data_dir)
     srv = http.server.ThreadingHTTPServer((bind, port), h)
-    srv.expected = f"{user}:{pw}"
+    srv.expected = f"{user}:{pw}" if user else None
     srv.store, srv.cams = store, cams
 
     env_path = env.get("__path__")
@@ -410,7 +412,10 @@ def start_panel(s, env, store, cams, bind, port, agents=None):
         log(f"[{cam.id}] camara configurada desde el panel: {host} ({model} {fw})")
         return True, f"{model} {fw}".strip()
     srv.connect_camera = connect_camera
-    log(f"panel en http://{bind}:{port}/ (usuario {user})")
+    if user:
+        log(f"panel en http://{bind}:{port}/ (usuario {user})")
+    else:
+        log(f"panel en http://{bind}:{port}/ SIN login: no exponerlo fuera de esta red")
     return srv
 
 

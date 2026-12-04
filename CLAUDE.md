@@ -86,7 +86,9 @@ Flujo:
 
 ### Panel
 
-- `127.0.0.1:8090` con autenticación básica (`PANEL_USER`/`PANEL_PASS`).
+- `127.0.0.1:8090`. Login básico **opcional**: solo si `PANEL_USER`/`PANEL_PASS`
+  están definidos en `.env` (vacíos = uso local sin login). Exponerlo por
+  RemoteIoT sin definirlos lo deja abierto.
 - Solo sirve `/`, `/static/aditum-logo.png` y JPG de `captures/` y `snapshots/`.
   Nunca `tuner.db`, XML, respaldos, el log ni `.env`.
 - Los POST exigen la cabecera `X-Requested-With: anpr-tuner` (protección CSRF).
