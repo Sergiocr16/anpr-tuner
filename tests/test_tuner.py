@@ -382,6 +382,24 @@ cameras:
         self.ag.actual["w"] = "open"
         self.assertEqual(self.ag.next_value("w", -1), "auto")
 
+    def test_delete_day(self):
+        exp = self.start_experiment()
+        self.feed(30, lambda i: True)
+        self.ag.tick()
+        self.assertEqual(self.store.stable("cam1", "todo")[0], exp["new_hash"])  # aprendio algo
+        with self.assertRaises(ValueError):
+            self.store.delete_session("cam1", self.sid)  # en curso: no se borra
+        self.store.end_session("cam1", "stopped")
+        sess, crops, n_ev, n_ex = self.store.delete_session("cam1", self.sid)
+        self.assertEqual((sess["day"], n_ex), (1, 1))
+        self.assertGreater(n_ev, 0)
+        self.assertTrue(crops)
+        self.assertEqual(self.store.one("select count(*) c from events where session_id=?", self.sid)["c"], 0)
+        self.assertEqual(self.store.sessions("cam1"), [])
+        self.assertEqual(self.store.stable("cam1", "todo"), (None, None))  # olvida lo aprendido
+        with self.assertRaises(KeyError):
+            self.store.delete_session("cam1", self.sid)
+
     def test_no_session_no_experiment(self):
         self.store.end_session("cam1", "stopped")
         self.ag.tick()
@@ -456,6 +474,8 @@ cameras:
             self.assertEqual(call("/api/estado?camara=x", headers={"Authorization": auth}), 404)
             hh = {"Authorization": auth, "X-Requested-With": "anpr-tuner"}
             self.assertEqual(call("/api/respaldo/borrar?camara=cam1&id=../x", "POST", hh), 404)
+            self.assertEqual(call(f"/api/prueba/borrar?camara=cam1&id={self.sid}", "POST", hh), 409)  # en curso
+            self.assertEqual(call("/api/prueba/borrar?camara=cam1&id=x", "POST", hh), 404)
             self.assertEqual(call("/api/respaldo/borrar?camara=cam1&id=20260101-000000", "POST", hh), 404)
             self.assertEqual(call("/api/respaldo/borrar?camara=cam1&id=20260101-000000", "POST",
                                   {"Authorization": auth}), 403)  # sin cabecera anti-CSRF

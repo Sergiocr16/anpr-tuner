@@ -164,6 +164,39 @@ class Store:
             self.x("update sessions set status=?, ended_ts=? where id=?", status, time.time(), s["id"])
         return s
 
+    def delete_session(self, cam, sid):
+        """Borra un dia de prueba (no en curso): eventos y experimentos. Los
+        bloques que conservaron un cambio ese dia vuelven al ultimo cambio
+        conservado que quede, o a la config inicial. El registro de cambios en
+        la camara (changes) se mantiene como auditoria. Devuelve
+        (sesion, recortes a borrar, n eventos, n experimentos)."""
+        with self.lock:
+            sess = self.one("select * from sessions where camera=? and id=?", cam, sid)
+            if not sess:
+                raise KeyError(sid)
+            if sess["status"] == "running":
+                raise ValueError("la prueba está en curso: detenerla antes de borrarla")
+            crops = [r["crop_path"] for r in self.q(
+                "select crop_path from events where camera=? and session_id=? and crop_path is not null",
+                cam, sid)]
+            n_ev = self.one("select count(*) c from events where camera=? and session_id=?", cam, sid)["c"]
+            n_ex = self.one("select count(*) c from experiments where camera=? and session_id=?", cam, sid)["c"]
+            touched = {r["window"] for r in self.q(
+                "select distinct window from experiments where camera=? and session_id=? and status='kept'",
+                cam, sid)}
+            self.x("delete from events where camera=? and session_id=?", cam, sid)
+            self.x("delete from experiments where camera=? and session_id=?", cam, sid)
+            self.x("delete from sessions where id=?", sid)
+            for win in touched:
+                r = self.one("select new_hash from experiments where camera=? and window=? and status='kept'"
+                             " order by ended_ts desc limit 1", cam, win)
+                cfg = self.config(r["new_hash"]) if r else None
+                if cfg:
+                    self.set_stable(cam, win, r["new_hash"], cfg)
+                else:  # el motor la vuelve a crear desde la config inicial
+                    self.x("delete from stable where camera=? and window=?", cam, win)
+        return dict(sess), crops, n_ev, n_ex
+
     def sessions(self, cam):
         return [dict(r) for r in self.q("select * from sessions where camera=? order by id", cam)]
 

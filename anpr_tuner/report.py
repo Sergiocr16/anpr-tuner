@@ -39,6 +39,7 @@ ROLE_LABEL = {
     "hlc": "HLC (luces fuertes)", "overexpose_suppress": "Supresión de sobreexposición",
     "dnr_mode": "Modo de reducción de ruido",
 }
+TRASH = ('<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>')
 SCHEDULE_LABEL = {"disable": "desactivado", "month": "activo (por mes)"}
 
 
@@ -90,6 +91,11 @@ button:disabled{opacity:.5;cursor:default}
 .days a:hover{color:var(--pri);background:#f4f9ff}
 .days a.active{background:var(--pri);color:#fff;border-color:var(--pri)}
 .days a small{font-weight:500;opacity:.8;margin-left:6px}
+.day{display:inline-flex;align-items:stretch}
+.day:has(.day-del) a{border-top-right-radius:0;border-bottom-right-radius:0}
+.day-del{min-height:0;padding:0 10px;border-radius:0 10px 10px 0;background:#fff;color:var(--mut-2);border:1px solid var(--line);border-left:0;box-shadow:none;display:inline-flex;align-items:center}
+.day-del:hover{color:var(--err);background:var(--err-bg)}
+.day-del:focus-visible{outline:2px solid var(--ring);outline-offset:1px}
 .bar{height:10px;background:var(--pri-50);border-radius:6px;overflow:hidden;margin-top:8px}
 .bar>div{height:100%;background:var(--pri)}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:18px 0 22px}
@@ -246,7 +252,8 @@ async function act(url, ask, okLabel){
   if (!r.ok) { await modal({title: 'No se pudo', text: t, kind: 'bad'}); location.reload(); return; }
   if (t !== 'Pedido enviado') {
     if (t && t !== 'ok') await modal({title: 'Listo', text: t, kind: 'ok'});
-    location.reload();
+    if (url.includes('/api/prueba/borrar')) location.search = '?dia=todo';  // la vista del dia borrado ya no existe
+    else location.reload();
     return;
   }
   modal({title: 'Trabajando…', busy: true,
@@ -584,7 +591,17 @@ def camera_html(store, cam, params_meta, status, view):
     for s in sessions:
         st = {"running": "en curso", "finished": "completa", "stopped": "detenida"}.get(s["status"], s["status"])
         act = "active" if str(view) == str(s["id"]) else ""
-        h.append(f"<a href='?dia={s['id']}' class='{act}'>Día {s['day']}<small>{fmt_ts(s['started_ts'])} · {st}</small></a>")
+        link = f"<a href='?dia={s['id']}' class='{act}'>Día {s['day']}<small>{fmt_ts(s['started_ts'])} · {st}</small></a>"
+        if s["status"] == "running":
+            h.append(f"<span class=day>{link}</span>")
+            continue
+        n_ev = store.one("select count(*) c from events where camera=? and session_id=?", cam.id, s["id"])["c"]
+        n_ex = store.one("select count(*) c from experiments where camera=? and session_id=?", cam.id, s["id"])["c"]
+        ask = (f"¿Borrar los datos del Día {s['day']}? Se borran {n_ev} vehículos, {n_ex} experimentos y sus fotos. "
+               f"Lo que aprendió ese día deja de usarse. No cambia nada en la cámara.")
+        h.append(f"<span class=day>{link}<button class=day-del type=button title='Borrar Día {s['day']}' "
+                 f"aria-label='Borrar Día {s['day']}' data-act onclick=\"act('/api/prueba/borrar?camara={esc(cam.id)}"
+                 f"&id={s['id']}','{esc(ask)}','Sí, borrar')\">{TRASH}</button></span>")
     h.append("</div>")
     blocks = [(w, block_data(store, cam, w.name, view, params_meta)) for w in cam.windows]
     h.append(summary_html(blocks, cam.minimum_vehicle_samples))

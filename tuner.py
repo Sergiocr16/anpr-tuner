@@ -370,6 +370,23 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
                 return self._send(409, "no hay prueba en curso")
             log(f"[{cam.id}] prueba dia {sess['day']} detenida desde el panel")
             return self._send(200, "ok")
+        if path == "/api/prueba/borrar":
+            sid = (urllib.parse.parse_qs(query).get("id") or [""])[0]
+            if not sid.isdigit():
+                return self._send(404, "Día desconocido")
+            try:
+                sess, crops, n_ev, n_ex = store.delete_session(cam.id, int(sid))
+            except KeyError:
+                return self._send(404, "Día desconocido")
+            except ValueError as e:
+                return self._send(409, str(e))
+            base = os.path.realpath(os.path.join(self.directory, cam.id))
+            for rel in crops:
+                p = os.path.realpath(os.path.join(base, rel))
+                if p.startswith(base + os.sep) and os.path.exists(p):
+                    os.remove(p)
+            log(f"[{cam.id}] dia {sess['day']} borrado desde el panel ({n_ev} vehiculos, {n_ex} experimentos)")
+            return self._send(200, f"Día {sess['day']} borrado: {n_ev} vehículos y {n_ex} experimentos.")
         if path == "/api/respaldo/borrar":
             bid = (urllib.parse.parse_qs(query).get("id") or [""])[0]
             pend = store.get_state(cam.id, "backup_request") or {}
