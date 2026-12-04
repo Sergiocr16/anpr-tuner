@@ -284,8 +284,8 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
 
 def start_panel(s, env, store, cams, bind, port, agents=None):
     user, pw = env.get("PANEL_USER"), env.get("PANEL_PASS")
-    if not user or not pw or len(pw) < 10:
-        raise C.ConfigError("definir PANEL_USER y PANEL_PASS (>=10 caracteres) en .env")
+    if not user or not pw or len(pw) < 8:
+        raise C.ConfigError("definir PANEL_USER y PANEL_PASS (>=8 caracteres) en .env")
     h = functools.partial(PanelHandler, directory=s.data_dir)
     srv = http.server.ThreadingHTTPServer((bind, port), h)
     srv.expected = f"{user}:{pw}"
