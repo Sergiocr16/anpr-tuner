@@ -209,22 +209,20 @@ class Agent:
 
     def cleanup(self, days=None):
         """Retencion: borra recortes y capturas periodicas de mas de N dias.
-        Conserva los recortes de eventos medidos en un experimento y el mejor
-        recorte de cada config en cada bloque (los que muestra el panel)."""
+        Conserva los recortes de eventos medidos en un experimento y los
+        ejemplos del panel (mejor, tipica y peor de cada config por bloque)."""
         days = self.s.retention_days if days is None else days
         cutoff = time.time() - days * 86400
         keep = {r["crop_path"] for r in self.store.q(
             "select crop_path from events where camera=? and crop_path is not null"
             " and experiment_id is not null", self.cam.id)}
-        best = {}
+        groups = {}
         for r in self.store.q(
-                "select config_hash, window, crop_path, format_ok, quality from events"
+                "select config_hash, window, session_id, crop_path, format_ok, quality from events"
                 " where camera=? and crop_path is not null", self.cam.id):
-            k = (r["config_hash"], r["window"])
-            score = (r["format_ok"] or 0, r["quality"] or 0)
-            if k not in best or score > best[k][0]:
-                best[k] = (score, r["crop_path"])
-        keep |= {p for _, p in best.values()}
+            groups.setdefault((r["config_hash"], r["window"], r["session_id"]), []).append(dict(r))
+        for rows in groups.values():  # ejemplos del panel: mejor, tipica y peor
+            keep |= {r["crop_path"] for _, r in quality.pick_examples(rows)}
         removed = 0
         for r in self.store.q("select id, crop_path from events where camera=? and ts<?"
                               " and crop_path is not null", self.cam.id, cutoff):

@@ -163,6 +163,25 @@ def in_lane_zone(lines, vrect):
     return xs[0] <= bx <= xs[-1]
 
 
+def pick_examples(rows):
+    """Ejemplos honestos de una configuracion: la mejor, la tipica (calidad
+    mediana) y la peor lectura. rows: dicts con crop_path, format_ok, quality.
+    Devuelve [(etiqueta, row)] sin repetir foto."""
+    rows = [r for r in rows if r["crop_path"]]
+    if not rows:
+        return []
+    key = lambda r: (r["format_ok"] or 0, r["quality"] or 0)
+    by_q = sorted(rows, key=lambda r: r["quality"] or 0)
+    picks = [("Mejor", max(rows, key=key)), ("Típica", by_q[len(by_q) // 2]),
+             ("Peor", min(rows, key=key))]
+    out, seen = [], set()
+    for label, r in picks:
+        if r["crop_path"] not in seen:
+            seen.add(r["crop_path"])
+            out.append((label, r))
+    return out
+
+
 def split_images(images, pictures):
     """Identifica recorte de placa y escena entre las imagenes del evento."""
     if not images:

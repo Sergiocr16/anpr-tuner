@@ -180,6 +180,17 @@ class TestQuality(unittest.TestCase):
         self.assertFalse(quality.plate_format_ok("A1"))
 
 
+class TestExamples(unittest.TestCase):
+    def test_best_typical_worst(self):
+        rows = [{"crop_path": f"c{i}", "format_ok": int(i != 0), "quality": q}
+                for i, q in enumerate([0.9, 0.2, 0.5, 0.7, 0.4])]
+        got = dict((lab, r["crop_path"]) for lab, r in quality.pick_examples(rows))
+        self.assertEqual(got, {"Mejor": "c3", "Típica": "c2", "Peor": "c0"})
+        one = quality.pick_examples(rows[:1])
+        self.assertEqual([lab for lab, _ in one], ["Mejor"])  # sin repetir foto
+        self.assertEqual(quality.pick_examples([]), [])
+
+
 class TestSplitImages(unittest.TestCase):
     def test_only_plate_crop(self):
         crop = jpeg(144, 96)
@@ -405,6 +416,8 @@ cameras:
             self.assertIn("Mejora 1", page)
             self.assertIn("Día 1", page)
             self.assertIn("Detener prueba", page)
+            self.assertIn("Típica", page)
+            self.assertIn("Peor", page)
 
     def test_http_endpoints(self):
         import base64, threading, urllib.request, urllib.error

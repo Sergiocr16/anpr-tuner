@@ -100,11 +100,17 @@ button:disabled{opacity:.5;cursor:default}
 .t-big .ok{color:var(--ok)}.t-big .bad{color:var(--err)}
 .t-sub{font-size:12.5px;color:var(--mut);margin-top:3px}
 .steps{display:flex;gap:12px;overflow-x:auto;padding-bottom:6px;margin-bottom:22px}
-.step{flex:0 0 220px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#fff}
+.step{flex:0 0 240px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#fff}
 .step.kept{border-color:var(--ok-line)}.step.run{border-color:var(--warn-line)}
 .shot{height:110px;background:#1c2433;display:flex;align-items:center;justify-content:center}
 .shot img{max-width:100%;max-height:110px;display:block;image-rendering:auto}
 .shot span{color:#9aa6b8;font-size:12px}
+.shots{background:#1c2433;padding:8px;display:flex;flex-direction:column;gap:6px;min-height:60px}
+.shots>span{color:#9aa6b8;font-size:12px;margin:auto}
+.shots figure{margin:0}
+.shots img{max-width:100%;max-height:64px;display:block;margin:0 auto}
+.shots figcaption{color:#d6dde8;font-size:11.5px;margin-top:3px;text-align:center}
+.shots figcaption .ok{color:#7ddc9a}.shots figcaption .bad{color:#ff9b8f}
 .step .b{padding:10px 12px 12px}
 .step .k{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--mut-2)}
 .step .c{font-size:14px;font-weight:700;color:var(--ink);margin-top:2px;min-height:21px}
@@ -195,13 +201,17 @@ def _stats(store, cam, h, block, view):
     return {"n": n, "rate": (r["f"] or 0) / n if n else None, "pw": r["pw"]}
 
 
-def _best_crop(store, cam, h, block, view, exp_id=None):
+def _examples(store, cam, h, block, view, exp_id=None):
+    """Mejor, tipica y peor placa de una configuracion en un bloque."""
+    from . import quality
     sq, sa = _scope(view)
     extra, ea = ("", []) if exp_id is None else (" and experiment_id=?", [exp_id])
-    r = store.one("select crop_path, plate from events where camera=? and config_hash=? and window=?"
-                  " and crop_path is not null and ignored is null" + sq + extra +
-                  " order by format_ok desc, quality desc limit 1", cam.id, h, block, *sa, *ea)
-    return (r["crop_path"], r["plate"]) if r else (None, None)
+    rows = store.q("select crop_path, plate, confidence, format_ok, quality from events"
+                   " where camera=? and config_hash=? and window=? and crop_path is not null"
+                   " and ignored is null" + sq + extra, cam.id, h, block, *sa, *ea)
+    return [{"label": lab, "crop": r["crop_path"], "plate": r["plate"],
+             "conf": r["confidence"], "ok": r["format_ok"]}
+            for lab, r in quality.pick_examples([dict(r) for r in rows])]
 
 
 def block_data(store, cam, block, view, params_meta):
@@ -222,10 +232,10 @@ def block_data(store, cam, block, view, params_meta):
                       " order by ts limit 1", cam.id, block, *sa)
         init_hash = r["config_hash"] if r else None
     init = _stats(store, cam, init_hash, block, view) if init_hash else {"n": 0, "rate": None, "pw": None}
-    crop, plate = _best_crop(store, cam, init_hash, block, view) if init_hash else (None, None)
+    ex = _examples(store, cam, init_hash, block, view) if init_hash else []
     steps = [{"kind": "init", "label": "Inicial", "change": "Configuración de partida",
               "rate": init["rate"], "delta": None, "pw": init["pw"], "n": init["n"],
-              "crop": crop, "plate": plate}]
+              "examples": ex}]
     prev_rate = init["rate"]
     best_hash, best = init_hash, init
     dropped = []
@@ -235,14 +245,14 @@ def block_data(store, cam, block, view, params_meta):
         change = f"{label} {e['old_value']} → {e['new_value']}"
         if e["status"] in ("kept", "running"):
             st = _stats(store, cam, e["new_hash"], block, view)
-            crop, plate = _best_crop(store, cam, e["new_hash"], block, view, e["id"])
+            ex = _examples(store, cam, e["new_hash"], block, view, e["id"])
             rate = st["rate"]
             steps.append({"kind": "kept" if e["status"] == "kept" else "run",
                           "label": ("Mejora " + str(sum(1 for s in steps if s["kind"] == "kept") + 1))
                           if e["status"] == "kept" else "En prueba",
                           "change": change, "rate": rate,
                           "delta": None if rate is None or prev_rate is None else rate - prev_rate,
-                          "pw": st["pw"], "n": st["n"], "crop": crop, "plate": plate,
+                          "pw": st["pw"], "n": st["n"], "examples": ex,
                           "target": cam.minimum_vehicle_samples})
             if e["status"] == "kept":
                 prev_rate, best_hash, best = rate, e["new_hash"], st
@@ -312,7 +322,15 @@ def block_html(cam, w, data):
         cls = {"kept": "step kept", "run": "step run"}.get(s["kind"], "step")
         sub = (f"{s['n']} de {s['target']} vehículos" if s["kind"] == "run"
                else f"Placa {pw(s['pw'])} · {s['n']} veh.")
-        h.append(f"<div class='{cls}'><div class=shot>{_img(cam, s['crop'], s['plate'])}</div><div class=b>"
+        shots = []
+        for x in s.get("examples") or []:
+            conf = "" if x["conf"] is None else f" · {x['conf']}%"
+            cls_ok = "ok" if x["ok"] else "bad"
+            shots.append(f"<figure>{_img(cam, x['crop'], x['plate'])}<figcaption><b>{esc(x['label'])}</b>"
+                         f" · <span class={cls_ok}>{esc(x['plate'] or 'sin texto')}</span>{conf}"
+                         f"</figcaption></figure>")
+        shots = "".join(shots)
+        h.append(f"<div class='{cls}'><div class=shots>{shots or '<span>sin imagen</span>'}</div><div class=b>"
                  f"<div class=k>{esc(s['label'])}</div><div class=c>{esc(s['change'])}</div>"
                  f"<div class=r><b>{pct(s['rate'])}</b>{_delta(s['delta'])}</div>"
                  f"<div class=t-sub>{esc(sub)}</div></div></div>")
