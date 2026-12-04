@@ -107,9 +107,20 @@ def _leaves(el, prefix=()):
     for k in kids:
         seen[k.tag] = seen.get(k.tag, 0) + 1
     for k in kids:
-        if seen[k.tag] > 1 or k.tag in SKIP_TAGS:
+        if k.tag in SKIP_TAGS:
+            continue
+        if seen[k.tag] > 1 and not _same_leaf_copy(kids, k):
             continue  # listas repetidas (regiones, etc.) no son escalares
         yield from _leaves(k, prefix + (k.tag,))
+
+
+def _same_leaf_copy(kids, k):
+    """Firmware V5.8.x repite hojas escalares con el mismo valor (p.ej. <mode> al
+    inicio y al final de DisplayParamSwitch). Se acepta la primera copia si
+    todas son hojas iguales; isapi.write_value actualiza todas las copias."""
+    dups = [x for x in kids if x.tag == k.tag]
+    return (k is dups[0] and not any(len(x) for x in dups)
+            and len({(x.text or "").strip() for x in dups}) == 1)
 
 
 def derive_params(name, path, doc_xml, caps_xml):

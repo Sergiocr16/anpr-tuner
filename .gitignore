@@ -12,3 +12,4 @@ __pycache__/
 
 # Config local de cada instalacion (copiar de cameras.example.yaml)
 cameras.yaml
+cameras.yaml.bak

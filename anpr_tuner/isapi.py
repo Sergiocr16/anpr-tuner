@@ -160,7 +160,7 @@ class Client:
         if el is None:
             raise IsapiError(f"{'/'.join(selector)} no existe en {path}")
         before = (el.text or "").strip()
-        el.text = str(value)
+        set_leaf(root, selector, value)
         r = self.put(path, to_bytes(root, ns))
         if r.status_code != 200:
             raise IsapiError(f"PUT {path} -> {r.status_code}: {response_status(r)}")
@@ -172,6 +172,17 @@ class Client:
         r = self.put(path, raw)
         if r.status_code != 200:
             raise IsapiError(f"PUT {path} -> {r.status_code}: {response_status(r)}")
+
+
+def set_leaf(root, selector, value):
+    """Escribe una hoja y sus copias repetidas con el mismo valor anterior
+    (algunos firmwares repiten <mode> en el mismo documento)."""
+    parent = find(root, selector[:-1]) if len(selector) > 1 else root
+    el = find(root, selector)
+    before = (el.text or "").strip()
+    for sib in parent.findall(selector[-1]):
+        if not len(sib) and (sib.text or "").strip() == before:
+            sib.text = str(value)
 
 
 def response_status(r):

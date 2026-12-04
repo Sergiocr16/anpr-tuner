@@ -77,7 +77,7 @@ def caps_limits(raw_caps):
 def build_schedule_doc(raw, ranges, mode="month"):
     """Copia el documento original y reemplaza las franjas de todos los periodos."""
     root, ns = isapi.parse_xml(raw)
-    isapi.find(root, ["mode"]).text = mode
+    isapi.set_leaf(root, ["mode"], mode)
     for per in root.iter("Period"):
         trl = per.find("TimeRangeList")
         for t in list(trl):
