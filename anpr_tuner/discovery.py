@@ -213,7 +213,57 @@ def schedule_key(params):
     return next((k for k, p in params.items() if p.get("role") == "scene_schedule"), None)
 
 
-def verify_writes(client, params, keys, log):
+JOURNAL = "verify_journal.json"
+
+
+def _journal(path, entry):
+    """Bitacora de verificacion: valores originales antes de cambiarlos, para
+    restaurarlos si el proceso muere a mitad de una prueba."""
+    if path is None:
+        return
+    if entry is None:
+        if os.path.exists(path):
+            os.remove(path)
+        return
+    data = json.load(open(path)) if os.path.exists(path) else {}
+    data.update(entry)
+    with open(path, "w") as f:
+        json.dump(data, f)
+    os.chmod(path, 0o600)
+
+
+def recover(client, params, path, log):
+    """Restaura lo que una verificacion interrumpida dejo a medias. El horario
+    de escenas va al final (los valores de imagen exigen tenerlo desactivado)."""
+    if not path or not os.path.exists(path):
+        return 0
+    data = json.load(open(path))
+    sk = schedule_key(params)
+    sched = data.pop("__schedule__", None)
+    n = 0
+    if data and sk:
+        sp = params[sk]
+        client.writable_paths.add(sp["path"])
+        if client.read_value(sp["path"], sp["selector"]) != "disable":
+            client.write_value(sp["path"], sp["selector"], "disable")
+            sched = sched or "month"
+    for k, e in data.items():
+        client.writable_paths.add(e["path"])
+        if client.read_value(e["path"], e["selector"]) != e["orig"]:
+            client.write_value(e["path"], e["selector"], e["orig"])
+            n += 1
+            log(f"recuperacion: {k} restaurado a {e['orig']}")
+    if sched and sched != "disable" and sk:
+        sp = params[sk]
+        client.writable_paths.add(sp["path"])
+        client.write_value(sp["path"], sp["selector"], sched)
+        log(f"recuperacion: horario de escenas restaurado a {sched}")
+        n += 1
+    os.remove(path)
+    return n
+
+
+def verify_writes(client, params, keys, log, journal=None):
     """Para cada parametro: cambia a un valor vecino, relee, restaura, relee.
     Marca write_verified solo si ambas relecturas coinciden. Siempre intenta
     restaurar el valor original aunque falle la prueba.
@@ -230,10 +280,11 @@ def verify_writes(client, params, keys, log):
                 sp = params[sk]
                 client.writable_paths.add(sp["path"])
                 sched_orig = client.read_value(sp["path"], sp["selector"])
+                _journal(journal, {"__schedule__": sched_orig})
                 if sched_orig != "disable":
                     client.write_value(sp["path"], sp["selector"], "disable")
                     log(f"horario de escenas desactivado para verificar ({sched_orig} -> disable)")
-            _verify_one(client, params, k, log)
+            _verify_one(client, params, k, log, journal)
     finally:
         if sched_orig not in (None, "disable"):
             sp = params[sk]
@@ -241,10 +292,11 @@ def verify_writes(client, params, keys, log):
             log(f"horario de escenas restaurado: {back}")
             if back != sched_orig:
                 raise isapi.IsapiError(f"horario de escenas quedo en {back}, se esperaba {sched_orig}")
+    _journal(journal, None)
     return params
 
 
-def _verify_one(client, params, k, log):
+def _verify_one(client, params, k, log, journal=None):
     p = params[k]
     client.writable_paths.add(p["path"])
     try:
@@ -254,6 +306,7 @@ def _verify_one(client, params, k, log):
             p["write_verified"] = False
             p["verify_note"] = "sin valor vecino valido"
             return
+        _journal(journal, {k: {"path": p["path"], "selector": p["selector"], "orig": orig}})
         try:
             _, got = client.write_value(p["path"], p["selector"], nv)
         finally:

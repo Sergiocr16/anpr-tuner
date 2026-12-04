@@ -147,8 +147,14 @@ def cmd_verify_writes(a):
         params = json.load(open(vp))
         keys = a.keys or [k for k, p in params.items() if p.get("role")
                           and (cam.may_change(k) or cam.may_change(p["role"]))]
+        journal = os.path.join(s.data_dir, cam.id, discovery.JOURNAL)
+        n = discovery.recover(c, params, journal, log)
+        if n:
+            log(f"[{cam.id}] verificacion anterior interrumpida: {n} valores restaurados")
         log(f"[{cam.id}] verificando escritura/restauracion de {len(keys)} parametros")
-        discovery.verify_writes(c, params, keys, log)
+        # SIGTERM -> KeyboardInterrupt: los finally restauran antes de salir
+        signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+        discovery.verify_writes(c, params, keys, log, journal)
         with open(vp, "w") as f:
             json.dump(params, f, indent=1, ensure_ascii=False)
         ok = [k for k in keys if params[k].get("write_verified")]
@@ -170,6 +176,14 @@ def cmd_run(a):
     agents = []
     for cam in cams:
         c = client_for(s, env, cam)
+        journal = os.path.join(s.data_dir, cam.id, discovery.JOURNAL)
+        if os.path.exists(journal):
+            try:
+                n = discovery.recover(c, json.load(open(os.path.join(s.data_dir, cam.id, "verified_params.json"))),
+                                      journal, log)
+                log(f"[{cam.id}] verificacion interrumpida recuperada ({n} valores)")
+            except (isapi.IsapiError, OSError, ValueError) as e:
+                log(f"[{cam.id}] no se pudo recuperar la verificacion interrumpida: {e}")
         ag = Agent(s, cam, store, c, log)
         if not ag.params and cam.operating_mode != "observation":
             log(f"[{cam.id}] sin parametros verificados: corre solo en observacion "

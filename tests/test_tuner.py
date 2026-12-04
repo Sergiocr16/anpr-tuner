@@ -566,6 +566,33 @@ class TestSceneSchedule(unittest.TestCase):
         self.assertEqual(cam.images["frontlight"], IMAGE_XML)
 
 
+class TestVerifyJournal(unittest.TestCase):
+    def test_recover_interrupted(self):
+        cam, p = FakeSceneCamera(), scene_params()
+        j = os.path.join(tempfile.mkdtemp(), discovery.JOURNAL)
+        key = "image:Gain/GainLevel"
+        # estado como si el proceso muriera a mitad de la prueba de ganancia
+        cam.writable_paths |= {SW_PATH, IM_PATH}
+        cam.write_value(SW_PATH, ["mode"], "disable")
+        cam.write_value(IM_PATH, p[key]["selector"], "55")
+        discovery._journal(j, {"__schedule__": "month"})
+        discovery._journal(j, {key: {"path": IM_PATH, "selector": p[key]["selector"], "orig": "50"}})
+        n = discovery.recover(cam, p, j, lambda m: None)
+        self.assertEqual(n, 2)
+        self.assertEqual(cam.schedule, "month")
+        self.assertEqual(cam.images["frontlight"], IMAGE_XML)
+        self.assertFalse(os.path.exists(j))
+
+    def test_journal_removed_after_success(self):
+        from unittest import mock
+        cam, p = FakeSceneCamera(), scene_params()
+        j = os.path.join(tempfile.mkdtemp(), discovery.JOURNAL)
+        with mock.patch.object(discovery.time, "sleep", lambda s: None):
+            discovery.verify_writes(cam, p, ["image:Gain/GainLevel"], lambda m: None, j)
+        self.assertFalse(os.path.exists(j))
+        self.assertEqual(cam.schedule, "month")
+
+
 class TestEngineScenes(TestEngine):
     """Mismo motor, camara con horario de escenas activo."""
     def setUp(self):
