@@ -339,9 +339,16 @@ class Agent:
         except isapi.IsapiError as e:
             self.log(f"no se pudo leer la config: {e}")
             return
-        if self.store.stable(self.cam.id, DEFAULT_WINDOW)[0] is None:
-            self.store.set_stable(self.cam.id, DEFAULT_WINDOW, self.current_hash, self.current)
-            self.log(f"config inicial guardada como estable por defecto ({self.current_hash})")
+        # config inicial = primera lectura de cada parametro verificado. Si se
+        # verifican parametros nuevos despues, se agregan con su valor actual
+        # (nunca se pisa un valor inicial ya guardado). Sin parametros no hay nada.
+        if self.current:
+            _, init = self.store.stable(self.cam.id, DEFAULT_WINDOW)
+            missing = {k: v for k, v in self.current.items() if k not in (init or {})}
+            if missing:
+                init = dict(init or {}, **missing)
+                self.store.set_stable(self.cam.id, DEFAULT_WINDOW, config_hash(init), init)
+                self.log(f"config inicial: guardados {len(missing)} parametros ({config_hash(init)})")
         if win and time.time() - self.last_snapshot > 600:
             self.save_snapshot("periodica")
             self.last_snapshot = time.time()

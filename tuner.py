@@ -157,6 +157,8 @@ def cmd_run(a):
         if not ag.params and cam.operating_mode != "observation":
             log(f"[{cam.id}] sin parametros verificados: corre solo en observacion "
                 "(ejecutar discover y verify-writes)")
+        if not os.path.exists(os.path.join(s.data_dir, cam.id, "verified_params.json")):
+            threading.Thread(target=_auto_discover, args=(s, env, cam), daemon=True).start()
         # el stream usa su propio cliente (conexion larga independiente)
         sc = client_for(s, env, cam)
         ag.stream = AlertStream(sc, os.path.join(s.data_dir, cam.id, "raw_events"), ag.on_event, ag.log)
@@ -198,6 +200,31 @@ def cmd_run(a):
         ag.stream.stop()
     _report(s, store, agents)
     log("motor detenido")
+
+
+def _auto_discover(s, env, cam):
+    """Descubrimiento (solo lectura) en cuanto la camara responda, para guardar
+    el respaldo inicial cuanto antes. No verifica escrituras: eso es manual."""
+    c = client_for(s, env, cam)
+    while True:
+        try:
+            r = c.get("/ISAPI/System/deviceInfo", timeout=(3, 5))
+            if r.status_code == 200:
+                d, summ, params = discovery.run(c, os.path.join(s.data_dir, cam.id))
+                vp = os.path.join(s.data_dir, cam.id, "verified_params.json")
+                with open(vp, "w") as f:
+                    json.dump(params, f, indent=1, ensure_ascii=False)
+                os.chmod(vp, 0o600)
+                log(f"[{cam.id}] camara en linea; descubrimiento automatico en {d}: "
+                    f"{summ['device']} ({len(params)} parametros candidatos, sin verificar)")
+                return
+            log(f"[{cam.id}] deviceInfo -> HTTP {r.status_code}; descubrimiento automatico detenido")
+            return
+        except isapi.AuthLockout as e:
+            log(f"[{cam.id}] {e}")
+            return
+        except isapi.IsapiError:
+            time.sleep(120)
 
 
 def _report(s, store, agents):
