@@ -122,6 +122,31 @@ python3 -m unittest discover -s tests      # sin red; incluye endpoints HTTP del
 Los tests sandboxean `data/` y `.env` en directorios temporales. **Nunca**
 probar contra la `data/` ni el `.env` reales.
 
+### Modo bajo tránsito (condominios pequeños)
+
+Con 10–40 carros al día, 9 bloques × 30 de base + 30 de prueba nunca se
+completan. `low_traffic: auto|on|off` (auto = menos de `low_traffic_per_day`
+vehículos/día en los últimos 7 días; el motor lo guarda en `state.low_traffic`):
+
+- **Grupos de luz** (`light_groups`: noche, transición, día): se afina el grupo
+  completo. La línea base son los últimos 14 días del grupo. `experiments.windows`
+  (`,v1,v2,`) guarda las ventanas, y lo conservado va a `stable` de todas ellas.
+  Las consultas por bloque usan `store.WIN_MATCH`.
+- **Residentes como validación** (`quality.resident_labels`): una lectura a un
+  carácter de otra vista ≥2 veces y al menos el doble cuenta como mal leída
+  (CCQ385 junto a CCO385). Éxito por vehículo = formato de placa y no mal leída.
+- **Decisión secuencial** (`Agent._finish_lt`): desde `low_traffic_min_samples`
+  (8) por lado. Se conserva si P(mejora) ≥ 0.95 y se revierte si ≤ 0.10 (Beta,
+  `prob_better`). La calidad de placa decide solo si la lectura empata. Si no
+  hay claridad, se sigue juntando hasta `low_traffic_max_samples` o
+  `low_traffic_max_days`; después queda inconcluso y se revierte.
+- **Pausa:** fuera de su grupo el experimento pasa a `state.paused_experiments`
+  y la cámara vuelve a la estable del bloque. Al volver al grupo se reanuda. Al
+  detener el motor también se pausa (`Agent.shutdown`). Si la prueba termina,
+  se cierran como inconclusos.
+- Una prueba dura `low_traffic_session_hours` (168 h) en este modo
+  (`engine.session_hours`).
+
 ### Horario de escenas de la cámara
 
 Con `DisplayParamSwitch` en `month`, la cámara elige la escena por hora

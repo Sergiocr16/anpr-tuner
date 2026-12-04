@@ -67,6 +67,22 @@ Se cambian en `cameras.yaml` (`tuning_windows`).
 - **Revierte** el cambio si empeora, si la tasa cae fuerte en los primeros 10
   vehículos o si tras un cambio de zoom dejan de llegar eventos.
 
+### Condominios con poco tránsito
+
+Con menos de 150 vehículos al día (`low_traffic: auto`) el motor pasa a
+**modo bajo tránsito**, y el panel lo indica con un chip:
+
+- Afina por **grupo de luz** (noche, transición, día) en vez de por bloque.
+- Usa a los **residentes** como verificación: una lectura a un carácter de una
+  placa que se repite (CCQ385 junto a CCO385) cuenta como mal leída.
+- Decide con **8 carros por lado** en cuanto la diferencia es clara. Si no lo
+  es, sigue juntando hasta 40 carros o 5 días.
+- El experimento se **pausa** fuera de su grupo y sigue al volver.
+- Una prueba dura **7 días**.
+
+El afinado toma semanas en vez de un día, pero cada cambio conservado está
+respaldado por datos.
+
 ## Seguridad
 
 La cámara puede abrir la barrera por sí misma, así que el código bloquea

@@ -35,7 +35,7 @@ sys.path.insert(0, HERE)
 
 from anpr_tuner import config as C  # noqa: E402
 from anpr_tuner import backups, discovery, isapi, report, scenes  # noqa: E402
-from anpr_tuner.engine import DEFAULT_WINDOW, Agent  # noqa: E402
+from anpr_tuner.engine import DEFAULT_WINDOW, Agent, session_hours  # noqa: E402
 from anpr_tuner.events import AlertStream  # noqa: E402
 from anpr_tuner.store import Store  # noqa: E402
 
@@ -216,10 +216,8 @@ def cmd_run(a):
         wake.clear()
     log("deteniendo: cerrando experimentos activos y restaurando configuracion estable")
     for ag in agents:
-        exp = ag.state("experiment")
         try:
-            if exp:
-                ag._finish(exp, force=True)
+            ag.shutdown()
             if ag.mode() in ("commissioning", "supervised"):
                 _, target = store.stable(ag.cam.id, DEFAULT_WINDOW)
                 if target:
@@ -359,10 +357,11 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
             ok, text = self.server.connect_camera(cam, body)
             if not ok:
                 return self._send(400, text)
-            sid = store.start_session(cam.id, cam.session_hours)
+            hours = session_hours(store, cam)
+            sid = store.start_session(cam.id, hours)
             if sid is None:
                 return self._send(409, "Ya hay una prueba en curso")
-            log(f"[{cam.id}] prueba iniciada desde el panel ({cam.session_hours:g} h)")
+            log(f"[{cam.id}] prueba iniciada desde el panel ({hours:g} h)")
             return self._send(200, f"Conectado a {text}. Prueba iniciada.")
         if path == "/api/prueba/detener":
             sess = store.end_session(cam.id, "stopped")
@@ -611,6 +610,10 @@ def cmd_rollback(a):
         if store.get_state(cam.id, "scene_backup"):
             log(f"[{cam.id}] {scenes.revert(ag)}")
         n = ag.restore(target, "rollback-manual")
+        exp = store.get_state(cam.id, "experiment")
+        if exp:
+            ag._close_paused(exp, "rollback manual")
+        ag._drop_paused("rollback manual")
         store.set_state(cam.id, "experiment", None)
         log(f"[{cam.id}] restaurada configuracion inicial ({n} cambios)")
 

@@ -74,6 +74,26 @@ class Camera:
     # (coordenadas 0-1000). Sin lane_x se usan las lineas de carril del VCA de
     # la camara. Fuera = otro carril: se guarda pero no cuenta.
     lane_x: tuple = None
+    # Modo bajo transito (condominios pequenos): se afina por grupo de luz
+    # (light_groups: grupo -> ventanas) en vez de por ventana, se mide con
+    # lecturas confirmadas por repeticion (residentes) y se decide en cuanto la
+    # diferencia es clara. Un experimento puede durar varios dias: se pausa al
+    # salir de su grupo y se reanuda al volver. "auto" = activo si pasan menos
+    # de low_traffic_per_day vehiculos por dia (ultimos 7 dias).
+    low_traffic: str = "auto"
+    low_traffic_per_day: int = 150
+    low_traffic_min_samples: int = 8
+    low_traffic_max_samples: int = 40
+    low_traffic_max_days: float = 5
+    low_traffic_session_hours: float = 168
+    light_groups: dict = field(default_factory=dict)
+
+    def group_of(self, wname):
+        """(grupo, ventanas) al que pertenece una ventana; sin grupo, ella sola."""
+        for g, ws in self.light_groups.items():
+            if wname in ws:
+                return g, list(ws)
+        return wname, [wname]
 
     def in_lane(self, vrect):
         if not self.lane_x or not vrect:
@@ -158,6 +178,19 @@ def load(path):
             if not (isinstance(lane_x, list) and len(lane_x) == 2 and 0 <= lane_x[0] < lane_x[1] <= 1000):
                 raise ConfigError(f"{cid}: lane_x debe ser [min, max] dentro de 0-1000")
             lane_x = (float(lane_x[0]), float(lane_x[1]))
+        lt = str(c.get("low_traffic", "auto")).lower()
+        lt = {"true": "on", "false": "off"}.get(lt, lt)
+        if lt not in ("auto", "on", "off"):
+            raise ConfigError(f"{cid}: low_traffic debe ser auto, on u off")
+        groups, seen = {}, set()
+        names = {w.name for w in wins}
+        for gname, ws in (c.get("light_groups") or {}).items():
+            ws = list(ws or [])
+            bad = [w for w in ws if w not in names or w in seen]
+            if bad or not ws:
+                raise ConfigError(f"{cid}: light_groups.{gname}: ventanas desconocidas o repetidas {bad}")
+            seen.update(ws)
+            groups[str(gname)] = ws
         prefix = c.get("env_prefix") or ("CAM_" + re.sub(r"\W", "_", cid).upper())
         cams.append(Camera(
             id=cid, location=c.get("location", ""),
@@ -176,6 +209,13 @@ def load(path):
             default_max_step_fraction=float(c.get("default_max_step_fraction", 0.10)),
             session_hours=float(c.get("session_hours", 24)),
             lane_x=lane_x,
+            low_traffic=lt,
+            low_traffic_per_day=int(c.get("low_traffic_per_day", 150)),
+            low_traffic_min_samples=int(c.get("low_traffic_min_samples", 8)),
+            low_traffic_max_samples=int(c.get("low_traffic_max_samples", 40)),
+            low_traffic_max_days=float(c.get("low_traffic_max_days", 5)),
+            low_traffic_session_hours=float(c.get("low_traffic_session_hours", 168)),
+            light_groups=groups,
             baseline_samples=int(c.get("baseline_samples",
                                        c.get("minimum_vehicle_samples", 30))),
         ))

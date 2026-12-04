@@ -9,7 +9,8 @@ import json
 import time
 from datetime import datetime
 
-from .engine import DEFAULT_WINDOW
+from .engine import DEFAULT_WINDOW, low_traffic_on, session_hours
+from .store import WIN_MATCH
 
 BLOCK_NAMES = {
     "amanecer": "Amanecer", "manana_temprano": "Mañana temprano", "manana": "Mañana",
@@ -330,8 +331,8 @@ def _examples(store, cam, h, block, view, exp_id=None):
 def block_data(store, cam, block, view, params_meta):
     sq, sa = _scope(view)
     exps = [dict(r) for r in store.q(
-        "select * from experiments where camera=? and window=? and status<>'rejected'" + sq +
-        " order by id", cam.id, block, *sa)]
+        "select * from experiments where camera=? and " + WIN_MATCH + " and status<>'rejected'" + sq +
+        " order by id", cam.id, block, block, *sa)]
     n_events = store.one("select count(*) c from events where camera=? and window=?"
                          " and ignored is null" + sq, cam.id, block, *sa)["c"]
     n_ignored = store.one("select count(*) c from events where camera=? and window=?"
@@ -366,7 +367,7 @@ def block_data(store, cam, block, view, params_meta):
                           "change": change, "rate": rate,
                           "delta": None if rate is None or prev_rate is None else rate - prev_rate,
                           "pw": st["pw"], "n": st["n"], "examples": ex,
-                          "target": cam.minimum_vehicle_samples})
+                          "target": min_samples(store, cam)})
             if e["status"] == "kept":
                 prev_rate, best_hash, best = rate, e["new_hash"], st
         else:
@@ -391,6 +392,14 @@ def _img(cam, rel, plate):
     if not rel:
         return "<span>sin imagen</span>"
     return f"<img src='/{esc(cam.id)}/{esc(rel)}' alt='Placa {esc(plate)}' loading=lazy>"
+
+
+def min_samples(store, cam):
+    return cam.low_traffic_min_samples if low_traffic_on(store, cam) else cam.minimum_vehicle_samples
+
+
+def _dur(hours):
+    return f"{hours / 24:g} días" if hours >= 48 else f"{hours:g} h"
 
 
 def _delta(d):
@@ -547,6 +556,12 @@ def camera_html(store, cam, params_meta, status, view):
     chips.append(f"<span class=chip>Último vehículo: {fmt_ts(last)}</span>")
     if store.get_state(cam.id, "suspended"):
         chips.append("<span class='chip bad'>Afinado suspendido</span>")
+    lt = low_traffic_on(store, cam)
+    if lt:
+        pd = (store.get_state(cam.id, "low_traffic") or {}).get("per_day")
+        chips.append("<span class=chip title='Afina por grupo de luz y confirma lecturas con las placas "
+                     "que se repiten'>Bajo tránsito" + (f" · ~{pd:.0f} carros/día" if pd is not None else "")
+                     + "</span>")
     verified = sum(1 for p in params_meta.values() if p.get("write_verified"))
     h.append(f"<div class=card><div class=row><div><h1>Afinado de imagen ANPR</h1>"
              f"<p class=sub>{esc(cam.location or cam.id)}</p></div><span class=spacer></span>{''.join(chips)}</div>")
@@ -561,16 +576,23 @@ def camera_html(store, cam, params_meta, status, view):
                  f"<div class=t-label>Prueba en curso</div><div style='font-size:18px;font-weight:700;color:var(--ink)'>"
                  f"Día {sess['day']} · bloque actual: {esc(bname)}</div>"
                  f"<div class=bar><div style='width:{prog:.1f}%'></div></div>"
-                 f"<div class=t-sub>Inició {fmt_ts(sess['started_ts'])} · termina {fmt_ts(sess['ends_ts'])}</div></div>"
+                 f"<div class=t-sub>Inició {fmt_ts(sess['started_ts'])} · termina {fmt_ts(sess['ends_ts'])}</div>"
+                 + (f"<div class=t-sub>Bajo tránsito: los bloques se afinan juntos por luz "
+                    f"({esc(', '.join(cam.light_groups) or 'sin grupos')}). Cada cambio se decide con al menos "
+                    f"{cam.low_traffic_min_samples} carros por lado y puede tardar varios días: se pausa fuera "
+                    f"de su grupo y sigue al volver.</div>" if lt else "") + "</div>"
                  f"<button class=danger data-act onclick=\"act('/api/prueba/detener?camara={esc(cam.id)}',"
                  f"'¿Detener la prueba? La cámara vuelve a su configuración inicial.')\">Detener prueba</button></div>")
     else:
         cid = esc(cam.id)
+        hours = session_hours(store, cam)
         pw_hint = "dejar vacío para usar la guardada" if status.get("has_pass") else ""
         h.append(f"<form class=start onsubmit=\"return startTest(event,'{cid}')\" autocomplete=off>"
                  f"<div class=t-label>Sin prueba en curso</div>"
-                 f"<p class=t-sub style='font-size:13.5px;margin:2px 0 14px'>Una prueba dura {cam.session_hours:g} h y pasa "
-                 f"por todos los bloques del día; cada bloque busca su mejor configuración. Al terminar, la cámara "
+                 f"<p class=t-sub style='font-size:13.5px;margin:2px 0 14px'>Una prueba dura {_dur(hours)} y pasa "
+                 f"por todos los bloques del día; " + ("los bloques con la misma luz buscan juntos su mejor "
+                 "configuración (bajo tránsito)" if lt else "cada bloque busca su mejor configuración") +
+                 f". Al terminar, la cámara "
                  f"vuelve a su configuración inicial. Antes de empezar se prueba la conexión con estos datos.</p>"
                  f"<div class=fields>"
                  f"<div><label for='ip-{cid}'>IP de la cámara</label><input id='ip-{cid}' name=host required "
@@ -579,7 +601,7 @@ def camera_html(store, cam, params_meta, status, view):
                  f"value='{esc(status.get('user') or '')}'></div>"
                  f"<div><label for='pw-{cid}'>Contraseña</label><input id='pw-{cid}' name=password type=password "
                  f"placeholder='{pw_hint}' {'' if status.get('has_pass') else 'required'}></div>"
-                 f"<button type=submit data-act>Iniciar prueba de {cam.session_hours:g} h</button></div>"
+                 f"<button type=submit data-act>Iniciar prueba de {_dur(hours)}</button></div>"
                  f"<p class=msg role=status></p></form>")
     if verified == 0:
         h.append("<div class=note>La cámara todavía no tiene parámetros verificados para escritura: "
@@ -604,7 +626,7 @@ def camera_html(store, cam, params_meta, status, view):
                  f"&id={s['id']}','{esc(ask)}','Sí, borrar')\">{TRASH}</button></span>")
     h.append("</div>")
     blocks = [(w, block_data(store, cam, w.name, view, params_meta)) for w in cam.windows]
-    h.append(summary_html(blocks, cam.minimum_vehicle_samples))
+    h.append(summary_html(blocks, min_samples(store, cam)))
     for w, data in blocks:
         h.append(block_html(cam, w, data))
     h.append(scenes_html(store, cam, params_meta))

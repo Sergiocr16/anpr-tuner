@@ -36,6 +36,19 @@ MIN_FREE_BYTES = 1 << 30  # con menos de 1 GB libre no se guardan fotos
 WARMUP_MIN_S = 20
 
 
+def low_traffic_on(store, cam):
+    """Modo bajo transito segun la config o lo ultimo que midio el motor."""
+    if cam.low_traffic != "auto":
+        return cam.low_traffic == "on"
+    st = store.get_state(cam.id, "low_traffic")
+    return True if st is None else bool(st.get("on"))
+
+
+def session_hours(store, cam):
+    """Duracion de una prueba nueva: en bajo transito, varios dias."""
+    return cam.low_traffic_session_hours if low_traffic_on(store, cam) else cam.session_hours
+
+
 def num(v):
     """'1/250' -> 0.004 ; '50' -> 50.0 ; otro -> None."""
     try:
@@ -91,6 +104,7 @@ class Agent:
         self.last_read = 0
         self.last_snapshot = 0
         self.stream = None
+        self._lt = None  # (ts, activo) cache del modo bajo transito
 
     # ------------------------------------------------------------------ util
     def _load_params(self):
@@ -338,7 +352,8 @@ class Agent:
             paths["crop"] = os.path.relpath(p, self.dir)
         exp = self.state("experiment")
         exp_id = None
-        if exp and ev["received_ts"] >= exp["warm_until"]:
+        if (exp and ev["received_ts"] >= exp["warm_until"]
+                and (win.name if win else None) in exp.get("windows", [exp["window"]])):
             exp_id = exp["id"]
         metrics = dict(pm or {})
         metrics.update(sm or {})
@@ -491,12 +506,17 @@ class Agent:
         return str(int(n)) if float(n).is_integer() else str(n)
 
     # --------------------------------------------------------- planificacion
-    def plan(self, win, light):
-        """Elige (key, valor, hipotesis) segun diagnosticos recientes e historial."""
+    def plan(self, win, light, windows=None):
+        """Elige (key, valor, hipotesis) segun diagnosticos recientes e historial.
+        Con windows (modo bajo transito) mira todo el grupo y no filtra por luz."""
+        wins = windows or [win.name]
+        marks = ",".join("?" * len(wins))
+        lsql, la = ("", []) if windows else (" and lighting=?", [light])
+        nmax = self.cam.low_traffic_max_samples if windows else self.cam.baseline_samples
         rows = self.store.q(
-            "select diag from events where camera=? and config_hash=? and window=? and ignored is null"
-            " and lighting=? order by ts desc limit ?", self.cam.id, self.current_hash,
-            win.name, light, self.cam.baseline_samples)
+            f"select diag from events where camera=? and config_hash=? and window in ({marks})"
+            f" and ignored is null{lsql} order by ts desc limit ?", self.cam.id, self.current_hash,
+            *wins, *la, nmax)
         counts = {}
         for r in rows:
             for d in filter(None, (r["diag"] or "").split(",")):
@@ -505,8 +525,8 @@ class Agent:
         problems = sorted(((c / n, d) for d, c in counts.items() if c / n >= 0.2), reverse=True)
         tried = {}
         for r in self.store.q(
-                "select param, new_value, status from experiments where camera=? and window=?"
-                " and lighting=? and base_hash=?", self.cam.id, win.name, light, self.current_hash):
+                f"select param, new_value, status from experiments where camera=? and window in ({marks})"
+                f"{lsql} and base_hash=?", self.cam.id, *wins, *la, self.current_hash):
             tried[(r["param"], r["new_value"])] = r["status"]
         by_role = {}
         for k, p in self.params.items():
@@ -518,8 +538,11 @@ class Agent:
                     val = self.next_value(key, direction)
                     if val is None or (key, val) in tried:
                         continue
-                    hyp = (f"{prob} en {share:.0%} de las ultimas {len(rows)} capturas "
-                           f"({light}); probar {role} {self.actual.get(key)} -> {val}")
+                    where = f"grupo {windows and self.cam.group_of(win.name)[0]}" if windows else light
+                    seen = (f"{prob} en {share:.0%} de las ultimas {len(rows)} capturas" if share
+                            else f"sin problema dominante en las ultimas {len(rows)} capturas")
+                    hyp = (f"{seen} "
+                           f"({where}); probar {role} {self.actual.get(key)} -> {val}")
                     return key, val, hyp
         return None
 
@@ -571,7 +594,7 @@ class Agent:
                 self.log(f"prueba dia {sess['day']} terminada")
                 sess = None
             # sin prueba activa no se experimenta: misma logica que fuera de ventana
-            self._tick_tuning(win if sess else None, dt, supervised=(mode == "supervised"))
+            self._tick_tuning(win, dt, supervised=(mode == "supervised"), active=bool(sess))
         except isapi.AuthLockout as e:
             self.set_state("suspended", {"at": time.time(), "reason": str(e)})
         except isapi.IsapiError as e:
@@ -642,18 +665,30 @@ class Agent:
             self.set_state("applied_window", key)
             self.log(f"horario: aplicada config de {key} ({n} cambios)")
 
-    def _tick_tuning(self, win, dt, supervised):
+    def _tick_tuning(self, win, dt, supervised, active=True):
         exp = self.state("experiment")
-        if not win:
+        if not active:
+            # sin prueba no se experimenta: se cierran el activo y los pausados
+            win = None
             if exp:
+                self._finish(exp, force=True)
+                exp = None
+            self._drop_paused("la prueba terminó")
+        if not win:
+            if exp and exp.get("lt"):
+                self._park(exp)
+            elif exp:
                 self._finish(exp, force=True)
             _, target = self.store.stable(self.cam.id, DEFAULT_WINDOW)
             if target and self.current_hash != config_hash(target):
                 n = self.restore(target, "fuera-de-ventana")
                 self.log(f"fuera de ventana: restaurada config estable ({n} cambios)")
             return
-        if exp and exp["window"] != win.name:
-            self._finish(exp, force=True)
+        if exp and win.name not in exp.get("windows", [exp["window"]]):
+            if exp.get("lt"):
+                self._park(exp)  # sigue cuando vuelva una ventana de su grupo
+            else:
+                self._finish(exp, force=True)
             exp = None
         st_hash, st_params = self.store.stable(self.cam.id, win.name)
         if st_hash is None:
@@ -663,15 +698,26 @@ class Agent:
         if exp:
             self._check(exp)
             return
+        paused = next((p for p in (self.state("paused_experiments") or {}).values()
+                       if win.name in p["windows"]), None)
+        if paused:
+            return self._resume(paused)
         if self.current_hash != st_hash:
             n = self.restore(st_params, "volver-a-estable")
             self.log(f"restaurada estable de {win.name} ({n} cambios)")
             return
+        lt = self.low_traffic()
+        unit, uwins = self.cam.group_of(win.name) if lt else (win.name, [win.name])
         light = self._dominant_lighting(win)
-        base = self.store.stats(self.cam.id, st_hash, window=win.name, lighting=light,
-                                since=time.time() - 7 * 86400)
-        if base["n"] < self.cam.baseline_samples:
-            return  # recopilando linea base
+        if lt:
+            base = self._lt_stats(self._lt_rows(st_hash, uwins))
+            if base["n"] < self.cam.low_traffic_min_samples:
+                return  # recopilando linea base del grupo
+        else:
+            base = self.store.stats(self.cam.id, st_hash, window=win.name, lighting=light,
+                                    since=time.time() - 7 * 86400)
+            if base["n"] < self.cam.baseline_samples:
+                return  # recopilando linea base
         last = self.state("last_change_ts", 0)
         if time.time() - last < self.cam.change_cooldown_minutes * 60:
             return
@@ -680,7 +726,7 @@ class Agent:
                                  self.cam.id, today)["c"]
         if n_today >= self.cam.max_changes_per_day:
             return
-        choice = self.plan(win, light)
+        choice = self.plan(win, light, uwins if lt else None)
         if not choice:
             return
         key, val, hyp = choice
@@ -693,7 +739,7 @@ class Agent:
             if not (self.state("proposal") or {}).get("approved"):
                 return
             self.set_state("proposal", None)
-        self._start(win, light, key, val, hyp, base, today)
+        self._start(win, light, key, val, hyp, base, today, uwins if lt else None)
 
     def _dominant_lighting(self, win):
         r = self.store.one(
@@ -702,18 +748,19 @@ class Agent:
             self.cam.id, win.name)
         return r["lighting"] if r else "desconocida"
 
-    def _start(self, win, light, key, val, hyp, base, today):
+    def _start(self, win, light, key, val, hyp, base, today, group_windows=None):
         role = self.params[key].get("role") or key
         snap = self.save_snapshot(f"antes-{role}")
         old = self.actual.get(key)
         exp_id = self.store.x(
             "insert into experiments (camera, window, slot, lighting, param, role, old_value,"
-            " new_value, hypothesis, base_hash, started_ts, status, day, result, session_id)"
-            " values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", self.cam.id, win.name,
+            " new_value, hypothesis, base_hash, started_ts, status, day, result, session_id, windows)"
+            " values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", self.cam.id, win.name,
             self.cam.slot_at(self.now()), light, key, role, old, val, hyp,
             self.current_hash, time.time(), "running", today,
             json.dumps({"baseline": base, "snapshot_before": snap}),
-            (self.store.active_session(self.cam.id) or {}).get("id"))
+            (self.store.active_session(self.cam.id) or {}).get("id"),
+            "," + ",".join(group_windows or [win.name]) + ",")
         self.apply(key, val, "experimento", exp_id)
         self.store.x("update experiments set new_hash=? where id=?", self.current_hash, exp_id)
         self.set_state("experiment", {
@@ -721,7 +768,9 @@ class Agent:
             "old": old, "new": val, "base_hash": self.store.one(
                 "select base_hash from experiments where id=?", exp_id)["base_hash"],
             "new_hash": self.current_hash, "started": time.time(),
-            "warm_until": time.time() + self._stab(role)})
+            "warm_until": time.time() + self._stab(role),
+            "windows": group_windows or [win.name], "lt": bool(group_windows),
+            "unit": self.cam.group_of(win.name)[0] if group_windows else win.name})
         self.set_state("last_change_ts", time.time())
         self.log(f"EXPERIMENTO {exp_id}: {hyp}")
 
@@ -736,6 +785,8 @@ class Agent:
         self._finish(exp)
 
     def _finish(self, exp, force=False):
+        if exp.get("lt"):
+            return self._finish_lt(exp, force)
         cam = self.cam
         new = self.store.stats(cam.id, exp["new_hash"], experiment_id=exp["id"])
         base = self.store.stats(cam.id, exp["base_hash"], window=exp["window"],
@@ -776,6 +827,144 @@ class Agent:
             return self._close_experiment(exp, "kept", dict(result, reason="misma tasa, mejor calidad de placa"))
         return self._close_experiment(exp, "inconclusive", dict(result, reason="sin diferencia significativa"))
 
+    # -------------------------------------------------- modo bajo transito
+    def low_traffic(self):
+        """True si se afina en modo bajo transito (config o auto por volumen)."""
+        m = self.cam.low_traffic
+        if m != "auto":
+            return m == "on"
+        now = time.time()
+        if self._lt and now - self._lt[0] < 3600:
+            return self._lt[1]
+        r = self.store.one("select count(*) n, min(ts) t0 from events where camera=?"
+                           " and ignored is null and ts>?", self.cam.id, now - 7 * 86400)
+        span = max(now - (r["t0"] or now), 6 * 3600)  # minimo 6 h para extrapolar
+        per_day = (r["n"] or 0) * 86400 / span
+        on = per_day < self.cam.low_traffic_per_day
+        if not self._lt or self._lt[1] != on:
+            self.log(f"transito ~{per_day:.0f} vehiculos/dia: modo {'bajo transito' if on else 'normal'}")
+        self._lt = (now, on)
+        self.set_state("low_traffic", {"on": on, "per_day": round(per_day, 1), "at": now})
+        return on
+
+    def _lt_rows(self, h, windows, exp_id=None):
+        """Eventos que cuentan de una config: del experimento, o (linea base)
+        de las ventanas del grupo en los ultimos 14 dias."""
+        if exp_id is not None:
+            return self.store.q("select plate, format_ok, quality from events where camera=?"
+                                " and experiment_id=? and ignored is null", self.cam.id, exp_id)
+        marks = ",".join("?" * len(windows))
+        return self.store.q(
+            f"select plate, format_ok, quality from events where camera=? and config_hash=?"
+            f" and window in ({marks}) and ignored is null and experiment_id is null and ts>?",
+            self.cam.id, h, *windows, time.time() - 14 * 86400)
+
+    def _resident_labels(self):
+        counts = {}
+        for r in self.store.q("select plate, count(*) c from events where camera=? and ignored is null"
+                              " and plate<>'' and ts>? group by plate", self.cam.id,
+                              time.time() - 30 * 86400):
+            counts[r["plate"]] = r["c"]
+        return quality.resident_labels(counts)
+
+    def _lt_stats(self, rows, labels=None):
+        """Exito por vehiculo = texto con formato de placa que no es una mala
+        lectura de un residente. Ademas: confirmadas/mal leidas y calidad."""
+        labels = self._resident_labels() if labels is None else labels
+        n = len(rows)
+        lab = [labels.get(r["plate"]) for r in rows]
+        ok = sum(1 for r, l in zip(rows, lab) if r["format_ok"] and l != 0)
+        qs = [r["quality"] or 0.0 for r in rows]
+        mq = sum(qs) / n if n else 0.0
+        var = sum((q - mq) ** 2 for q in qs) / (n - 1) if n > 1 else 0.0
+        return {"n": n, "ok": ok, "rate": ok / n if n else 0.0,
+                "confirmed": sum(1 for l in lab if l == 1), "misread": sum(1 for l in lab if l == 0),
+                "q": round(mq, 4), "q_var": var}
+
+    def _finish_lt(self, exp, force=False):
+        """Decision secuencial: se evalua en cada tick y se cierra en cuanto la
+        diferencia es clara. Revertir exige menos evidencia que conservar."""
+        cam = self.cam
+        labels = self._resident_labels()
+        new = self._lt_stats(self._lt_rows(exp["new_hash"], None, exp["id"]), labels)
+        base = self._lt_stats(self._lt_rows(exp["base_hash"], exp["windows"]), labels)
+        p_up = prob_better(base["ok"], base["n"], new["ok"], new["n"])
+        se = math.sqrt(base["q_var"] / max(base["n"], 1) + new["q_var"] / max(new["n"], 1))
+        dq = new["q"] - base["q"]
+        pq = 0.5 * (1 + math.erf(dq / se / math.sqrt(2))) if se > 0 else 0.5
+        result = {"metric": "lectura_confirmada", "baseline": base, "candidate": new,
+                  "delta": round(new["rate"] - base["rate"], 4), "p_mejor": round(p_up, 3),
+                  "quality_delta": round(dq, 4), "p_calidad": round(pq, 3),
+                  "snapshot_after": exp.get("snap_after")}
+        mn = cam.low_traffic_min_samples
+        old = time.time() - exp["started"] > cam.low_traffic_max_days * 86400
+        if new["n"] >= 4 and p_up <= 0.05 and new["rate"] < base["rate"] - cam.auto_rollback_drop:
+            return self._close_experiment(exp, "reverted", dict(result, reason="caida fuerte temprana"))
+        if new["n"] < mn or base["n"] < mn:
+            if force or old:
+                return self._close_experiment(exp, "inconclusive", dict(
+                    result, reason=f"muestras insuficientes ({new['n']} de {mn})"))
+            return None
+        if p_up >= 0.95:
+            return self._close_experiment(exp, "kept", dict(
+                result, reason=f"mejora la lectura (probabilidad {p_up:.0%})"))
+        if p_up <= 0.10:
+            return self._close_experiment(exp, "reverted", dict(
+                result, reason=f"empeora la lectura (probabilidad de mejora {p_up:.0%})"))
+        if pq >= 0.95 and dq >= 0.03 and p_up >= 0.4:
+            return self._close_experiment(exp, "kept", dict(result, reason="misma lectura, mejor calidad de placa"))
+        if pq <= 0.05 and p_up <= 0.6:
+            return self._close_experiment(exp, "reverted", dict(result, reason="peor calidad de placa"))
+        if force or old or new["n"] >= cam.low_traffic_max_samples:
+            return self._close_experiment(exp, "inconclusive", dict(result, reason="sin diferencia clara"))
+        return None
+
+    def _park(self, exp):
+        """Pausa un experimento de bajo transito: queda guardado por grupo y la
+        camara vuelve a la config estable del bloque actual (lo hace el tick)."""
+        paused = self.state("paused_experiments") or {}
+        paused[exp["unit"]] = dict(exp, paused_at=time.time())
+        self.set_state("paused_experiments", paused)
+        self.set_state("experiment", None)
+        self.log(f"EXPERIMENTO {exp['id']} en pausa hasta volver al grupo {exp['unit']}")
+
+    def _resume(self, exp):
+        paused = self.state("paused_experiments") or {}
+        paused.pop(exp["unit"], None)
+        target = self.store.config(exp["new_hash"])
+        if not target:
+            self.set_state("paused_experiments", paused)
+            return self._close_paused(exp, "config del experimento no encontrada")
+        exp = dict(exp, warm_until=time.time() + self._stab(exp["role"]))
+        exp.pop("paused_at", None)
+        self.set_state("experiment", exp)  # antes de escribir: un error lo cierra y revierte
+        self.set_state("paused_experiments", paused)
+        n = self.restore(target, f"reanudar-exp-{exp['id']}")
+        self.log(f"EXPERIMENTO {exp['id']} reanudado en el grupo {exp['unit']} ({n} cambios)")
+
+    def _close_paused(self, exp, reason):
+        """Cierra un experimento pausado sin tocar la camara (no esta aplicado)."""
+        self.store.x("update experiments set status='inconclusive', ended_ts=?,"
+                     " result=json_patch(coalesce(result,'{}'),?) where id=? and status='running'",
+                     time.time(), json.dumps({"reason": reason}), exp["id"])
+        self.log(f"EXPERIMENTO {exp['id']} (en pausa) -> inconclusive: {reason}")
+
+    def _drop_paused(self, reason):
+        paused = self.state("paused_experiments") or {}
+        for exp in paused.values():
+            self._close_paused(exp, reason)
+        if paused:
+            self.set_state("paused_experiments", None)
+
+    def shutdown(self):
+        """Al detener el motor: un experimento de bajo transito se pausa (sigue
+        al volver a arrancar); uno normal se cierra."""
+        exp = self.state("experiment")
+        if exp and exp.get("lt") and self.store.active_session(self.cam.id):
+            self._park(exp)
+        elif exp:
+            self._finish(exp, force=True)
+
     def _expected_gap(self, window):
         r = self.store.one("select count(*) c, max(ts)-min(ts) span from events where camera=?"
                            " and window=? and ts>?", self.cam.id, window, time.time() - 7 * 86400)
@@ -790,8 +979,9 @@ class Agent:
         self.log(f"EXPERIMENTO {exp['id']} -> {status}: {result.get('reason')}"
                  f" (delta {result.get('delta')}, n={result.get('candidate', {}).get('n')})")
         if status == "kept":
-            self.store.set_stable(self.cam.id, exp["window"], exp["new_hash"],
-                                  self.store.config(exp["new_hash"]))
+            for w in exp.get("windows", [exp["window"]]):
+                self.store.set_stable(self.cam.id, w, exp["new_hash"],
+                                      self.store.config(exp["new_hash"]))
         else:
             target = self.store.config(exp["base_hash"])
             try:
@@ -808,3 +998,13 @@ def two_prop_z(p1, n1, p2, n2):
     p = (p1 * n1 + p2 * n2) / (n1 + n2)
     se = math.sqrt(max(p * (1 - p), 1e-9) * (1 / n1 + 1 / n2))
     return (p2 - p1) / se
+
+
+def prob_better(k1, n1, k2, n2, draws=20000):
+    """P(tasa 2 > tasa 1) con priors Beta(1,1). Semilla fija: misma entrada,
+    misma decision."""
+    import numpy as np
+    rng = np.random.default_rng(12345)
+    a = rng.beta(k1 + 1, n1 - k1 + 1, draws)
+    b = rng.beta(k2 + 1, n2 - k2 + 1, draws)
+    return float((b > a).mean() + 0.5 * (b == a).mean())

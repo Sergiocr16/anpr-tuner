@@ -202,3 +202,35 @@ def split_images(images, pictures):
     # sin foto completa la escena queda vacia: medir la luz sobre el recorte
     # de la placa (que con IR siempre brilla) clasificaria mal la iluminacion
     return crop, scene
+
+
+def _one_edit(a, b):
+    """True si a y b difieren en exactamente un caracter (cambio, falta o sobra)."""
+    if a == b or abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b)) == 1
+    if len(a) > len(b):
+        a, b = b, a
+    for i in range(len(b)):
+        if b[:i] + b[i + 1:] == a:
+            return True
+    return False
+
+
+def resident_labels(counts):
+    """Validacion por repeticion (residentes de un condominio pasan seguido).
+    counts: {texto leido: veces}. Devuelve {texto: 1 correcta | 0 mal leida}.
+    - mal leida: a un caracter de otra lectura vista >=2 veces y al menos el
+      doble de veces (CCQ385 x1 junto a CCO385 x3);
+    - correcta: vista >=2 veces y sin una vecina que la domine;
+    - una lectura unica sin vecinas (visita) queda sin etiqueta."""
+    out = {}
+    for r, n in counts.items():
+        if not r:
+            continue
+        if any(m >= 2 and m >= 2 * n and _one_edit(r, c) for c, m in counts.items()):
+            out[r] = 0
+        elif n >= 2:
+            out[r] = 1
+    return out

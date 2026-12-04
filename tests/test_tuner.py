@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import time as datetime_time
 from datetime import datetime
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -239,6 +240,7 @@ cameras:
   - id: cam1
     operating_mode: commissioning
     tuning_windows: [{name: todo, start: "00:00", end: "23:59"}]
+    low_traffic: off
     minimum_vehicle_samples: 10
     baseline_samples: 10
     change_cooldown_minutes: 0
@@ -525,6 +527,113 @@ SW_FULL_CAPS = b"""<DisplayParamSwitch xmlns="http://www.hikvision.com/ver20/XML
 <linkScene opt="normal,backlight,frontlight,lowIllumination,custom1,custom2">normal</linkScene>
 </TimeRange></TimeRangeList></Period></PeriodList></Month></DisplayParamSwitch>"""
 ORIG_RANGES = [(0, 360, "frontlight"), (360, 960, "normal"), (960, 1440, "frontlight")]
+
+
+
+class TestLowTraffic(TestEngine):
+    """Modo bajo transito: grupos de luz, residentes, pausa entre bloques."""
+    def setUp(self):
+        super().setUp()
+        self.cam.low_traffic = "on"
+        self.cam.light_groups = {"g1": ["a", "a2"], "g2": ["b"]}
+        self.W = {n: C.Window(n, C.DAYS, datetime_time(0), datetime_time(23, 59)) for n in ("a", "a2", "b")}
+        self.cam.windows = list(self.W.values())
+        self.win = "a"
+        self.cam.window_at = lambda dt: self.W[self.win]
+
+    def feed_plates(self, plates):
+        for pl in plates:
+            self.ag.on_event({"received_ts": time.time(), "plate": pl, "confidence": 90,
+                              "direction": "forward", "lane": "1", "plate_type": "", "event_type": "anpr",
+                              "pictures": [], "images": {"licensePlatePicture": jpeg(96, 30),
+                                                         "vehiclePicture": jpeg(400, 300, 100, False)}})
+
+    def start_lt(self, base):
+        self.ag.tick()
+        self.feed_plates(base)
+        self.ag.tick()
+        exp = self.ag.state("experiment")
+        self.assertIsNotNone(exp, "debio iniciar un experimento")
+        self.assertTrue(exp["lt"])
+        self.assertEqual(exp["windows"], ["a", "a2"])
+        exp["warm_until"] = time.time() - 1
+        self.ag.set_state("experiment", exp)
+        return exp
+
+    def status(self, exp):
+        return self.store.one("select status from experiments where id=?", exp["id"])["status"]
+
+    def test_keep_with_few_samples_whole_group(self):
+        exp = self.start_lt(["ABC123", ""] * 4)  # 8 de base al 50%
+        self.feed_plates(["ABC123"] * 7)
+        self.ag.tick()
+        self.assertEqual(self.status(exp), "running")  # 7 < 8: sigue juntando
+        self.feed_plates(["ABC123"])
+        self.ag.tick()
+        self.assertEqual(self.status(exp), "kept")
+        for w in ("a", "a2"):
+            self.assertEqual(self.store.stable("cam1", w)[0], exp["new_hash"])
+        self.assertNotEqual(self.store.stable("cam1", "b")[0], exp["new_hash"])
+
+    def test_resident_misread_counts_as_failure(self):
+        exp = self.start_lt(["CCO385"] * 12)
+        # con formato de placa, pero CCQ385 es una mala lectura de un residente
+        self.feed_plates(["CCQ385"] * 6 + ["CCO385"] * 2)
+        self.ag.tick()
+        self.assertEqual(self.status(exp), "reverted")
+        res = json.loads(self.store.one("select result from experiments where id=?", exp["id"])["result"])
+        self.assertEqual(res["candidate"]["misread"], 6)
+        self.assertEqual(self.ag.read_current(force=True)[exp["key"]], exp["old"])
+
+    def test_pause_outside_group_and_resume(self):
+        exp = self.start_lt(["ABC123", ""] * 4)
+        self.feed_plates(["ABC123"] * 3)
+        self.win = "b"
+        self.ag.tick()  # sale del grupo: pausa
+        self.assertIsNone(self.ag.state("experiment"))
+        self.assertIn("g1", self.ag.state("paused_experiments"))
+        self.ag.tick()  # vuelve a la estable del bloque b
+        self.assertEqual(self.ag.read_current(force=True)[exp["key"]], exp["old"])
+        self.feed_plates(["ABC123"] * 5)  # en b: no cuentan para el experimento
+        self.assertEqual(self.store.one("select count(*) c from events where experiment_id=?",
+                                        exp["id"])["c"], 3)
+        self.win = "a2"
+        self.ag.tick()  # otra ventana del mismo grupo: se reanuda
+        self.assertEqual(self.ag.state("experiment")["id"], exp["id"])
+        self.assertEqual(self.ag.read_current(force=True)[exp["key"]], exp["new"])
+        self.assertEqual(self.status(exp), "running")
+
+    def test_shutdown_parks_and_stop_closes(self):
+        exp = self.start_lt(["ABC123", ""] * 4)
+        self.ag.shutdown()
+        self.assertIn("g1", self.ag.state("paused_experiments"))
+        self.assertEqual(self.status(exp), "running")
+        self.store.end_session("cam1", "stopped")
+        self.ag.tick()
+        self.assertEqual(self.status(exp), "inconclusive")
+        self.assertFalse(self.ag.state("paused_experiments"))
+        self.assertEqual(self.ag.read_current(force=True)[exp["key"]], exp["old"])
+
+    def test_auto_mode_and_session_length(self):
+        from anpr_tuner.engine import session_hours
+        self.cam.low_traffic = "auto"
+        self.assertTrue(self.ag.low_traffic())  # sin datos: bajo transito
+        self.assertEqual(session_hours(self.store, self.cam), 168)
+        self.ag._lt = None
+        self.cam.low_traffic_per_day = 1
+        self.feed_plates(["ABC123"] * 5)
+        self.assertFalse(self.ag.low_traffic())
+        self.assertEqual(session_hours(self.store, self.cam), 24)
+
+    def test_labels(self):
+        lab = quality.resident_labels({"CCO385": 3, "CCQ385": 1, "BZF683": 1, "CBP212": 2, "CBP21": 1})
+        self.assertEqual(lab, {"CCO385": 1, "CCQ385": 0, "CBP212": 1, "CBP21": 0})
+
+    # las pruebas heredadas de TestEngine asumen el modo normal
+    def _normal_only(self):
+        self.skipTest("prueba del modo normal")
+    test_keep_when_better = test_revert_when_worse = test_delete_day = _normal_only
+    test_session_expiry_restores_initial = _normal_only
 
 
 class FakeSceneCamera:

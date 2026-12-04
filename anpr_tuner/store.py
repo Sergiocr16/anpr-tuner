@@ -56,6 +56,10 @@ create table if not exists state (
 """
 
 
+# experimento que afecta a una ventana: la suya o su grupo de luz (bajo transito)
+WIN_MATCH = "(window=? or instr(coalesce(windows,''), ','||?||',')>0)"
+
+
 def config_hash(params):
     s = json.dumps(params, sort_keys=True)
     return hashlib.sha256(s.encode()).hexdigest()[:12]
@@ -76,6 +80,9 @@ class Store:
         cols = {r[1] for r in self.db.execute("pragma table_info(events)")}
         if "ignored" not in cols:  # motivo por el que no cuenta (p.ej. otro carril)
             self.db.execute("alter table events add column ignored text")
+        cols = {r[1] for r in self.db.execute("pragma table_info(experiments)")}
+        if "windows" not in cols:  # ",v1,v2," ventanas que afina (grupo de luz)
+            self.db.execute("alter table experiments add column windows text")
         os.chmod(path, 0o600)
         self.lock = threading.RLock()  # hilo de eventos + hilo principal
 
@@ -181,15 +188,17 @@ class Store:
                 cam, sid)]
             n_ev = self.one("select count(*) c from events where camera=? and session_id=?", cam, sid)["c"]
             n_ex = self.one("select count(*) c from experiments where camera=? and session_id=?", cam, sid)["c"]
-            touched = {r["window"] for r in self.q(
-                "select distinct window from experiments where camera=? and session_id=? and status='kept'",
-                cam, sid)}
+            touched = set()
+            for r in self.q("select window, windows from experiments where camera=? and session_id=?"
+                            " and status='kept'", cam, sid):
+                touched.add(r["window"])
+                touched.update(w for w in (r["windows"] or "").split(",") if w)
             self.x("delete from events where camera=? and session_id=?", cam, sid)
             self.x("delete from experiments where camera=? and session_id=?", cam, sid)
             self.x("delete from sessions where id=?", sid)
             for win in touched:
-                r = self.one("select new_hash from experiments where camera=? and window=? and status='kept'"
-                             " order by ended_ts desc limit 1", cam, win)
+                r = self.one("select new_hash from experiments where camera=? and status='kept'"
+                             " and " + WIN_MATCH + " order by ended_ts desc limit 1", cam, win, win)
                 cfg = self.config(r["new_hash"]) if r else None
                 if cfg:
                     self.set_stable(cam, win, r["new_hash"], cfg)
