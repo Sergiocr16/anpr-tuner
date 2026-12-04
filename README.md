@@ -69,7 +69,7 @@ Se cambian en `cameras.yaml` (`tuning_windows`).
 
 ### Varias cámaras (entrada y salida)
 
-En el panel, **Agregar cámara** (al final de la página) pide nombre, IP,
+En el panel, cada cámara es una pestaña arriba. La pestaña **+ Agregar cámara** pide nombre, IP,
 usuario y contraseña. Prueba la conexión y la agrega sin reiniciar, con los
 mismos bloques y límites que la primera. Después de unos minutos aparece
 **Verificar parámetros**, que cambia cada parámetro, lo relee y lo deja como

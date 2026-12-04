@@ -554,10 +554,19 @@ cameras:
             self.assertEqual(added[0].id, "salida")
             self.assertTrue(os.path.exists(cfg + ".bak"))
             self.assertEqual(post({"name": "Salida", "host": "10.0.0.6", "user": "a", "password": "b"})[0], 400)
+            self.assertEqual(json.loads(txt)["id"], "salida")
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/") as r:
                 page = r.read().decode()
-            self.assertIn("Agregar cámara", page)
-            self.assertEqual(page.count("Afinado de imagen ANPR"), 2)
+            self.assertIn("+ Agregar cámara", page)
+            self.assertIn("?camara=salida", page)  # pestana de la nueva
+            self.assertEqual(page.count("Afinado de imagen ANPR"), 1)  # solo la pestana activa
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/?camara=salida&dia=todo") as r:
+                page = r.read().decode()
+            self.assertIn("?camara=salida&dia=todo", page)
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/?camara=__nueva") as r:
+                page = r.read().decode()
+            self.assertIn("addCamera(event)", page)
+            self.assertNotIn("Afinado de imagen ANPR", page)
         finally:
             srv.shutdown()
 

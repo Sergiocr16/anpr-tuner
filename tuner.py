@@ -324,7 +324,8 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
             view = (q.get("dia") or ["todo"])[0]
             view = view if view == "todo" or view.isdigit() else "todo"
             try:
-                return self._send(200, self.server.render(view), "text/html; charset=utf-8")
+                sel = (q.get("camara") or [None])[0]
+                return self._send(200, self.server.render(view, sel), "text/html; charset=utf-8")
             except Exception as e:
                 log(f"error generando panel: {type(e).__name__}: {e}")
                 return self._send(500, "error generando el panel")
@@ -483,8 +484,9 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
             C.write_camera_text(srv.config_path, text)
             srv.add_camera(cam)
         srv.wake.set()
-        return self._send(200, f"Cámara «{name}» agregada ({info}). Se está leyendo su configuración; "
-                               f"después hay que verificar sus parámetros.")
+        return self._send(200, json.dumps({"id": cid, "text": (
+            f"Cámara «{name}» agregada ({info}). Se está leyendo su configuración; "
+            f"después hay que verificar sus parámetros.")}), "application/json")
 
     def end_headers(self):
         self.send_header("Cache-Control", "no-store")
@@ -514,7 +516,7 @@ def start_panel(s, env, store, cams, bind, port, agents=None):
         except C.ConfigError:
             return {}
 
-    def render(view):
+    def render(view, sel=None):
         e = current_env()
         meta = []
         for c in cams:
@@ -523,7 +525,7 @@ def start_panel(s, env, store, cams, bind, port, agents=None):
                   "host": e.get(f"{c.env_prefix}_HOST"), "user": e.get(f"{c.env_prefix}_USER"),
                   "has_pass": bool(e.get(f"{c.env_prefix}_PASS"))}
             meta.append((c, params_meta(s, c), st))
-        return report.render(store, meta, view)
+        return report.render(store, meta, view, sel)
     srv.render = render
 
     def connect_camera(cam, body):

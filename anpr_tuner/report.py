@@ -141,8 +141,13 @@ button:disabled{opacity:.5;cursor:default}
 .note{background:var(--warn-bg);border:1px solid var(--warn-line);color:#5c3d00;border-radius:12px;padding:12px 14px;font-size:13.5px;margin-top:14px}
 .ok{color:var(--ok)}.bad{color:var(--err)}.warn{color:var(--warn)}
 .start{margin-top:18px}
-.addcam summary{cursor:pointer;font-weight:700;font-size:15px;color:var(--ink)}
-.addcam[open] summary{margin-bottom:4px}
+.camtabs{display:flex;gap:4px;overflow-x:auto;margin:0 0 14px;border-bottom:1px solid var(--line-2);scrollbar-width:thin}
+.camtabs a{display:inline-flex;align-items:center;gap:8px;white-space:nowrap;text-decoration:none;font-size:14.5px;font-weight:600;color:var(--mut);padding:12px 16px;border-bottom:3px solid transparent;margin-bottom:-1px}
+.camtabs a:hover{color:var(--ink);background:#e9eef5;border-radius:8px 8px 0 0}
+.camtabs a[aria-current]{color:var(--pri);border-bottom-color:var(--pri)}
+.camtabs a.add{color:var(--pri)}
+.camtabs .dot{width:8px;height:8px;border-radius:50%;background:#9aa6b8;flex:none}
+.camtabs .dot.ok{background:var(--ok)}.camtabs .dot.bad{background:var(--err)}
 .fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;align-items:end}
 label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bottom:6px}
 input{width:100%;min-height:44px;border:1px solid var(--line-2);border-radius:var(--radius-sm);padding:0 13px;color:var(--txt);background:#fff;font:15px/1.4 var(--sans)}
@@ -211,7 +216,12 @@ async function addCamera(ev){
     const r = await fetch('/api/camara/agregar', {method:'POST',
       headers:{'X-Requested-With':'anpr-tuner','Content-Type':'application/json'}, body: JSON.stringify(body)});
     const t = await r.text();
-    if (r.ok) { await modal({title: 'Cámara agregada', text: t, kind: 'ok'}); location.reload(); return false; }
+    if (r.ok) {
+      const j = JSON.parse(t);
+      await modal({title: 'Cámara agregada', text: j.text, kind: 'ok'});
+      location.search = '?camara=' + encodeURIComponent(j.id);
+      return false;
+    }
     msg.className = 'msg bad'; msg.textContent = t;
   } catch (e) { msg.className = 'msg bad'; msg.textContent = 'Sin conexión con el panel'; }
   btn.disabled = false;
@@ -271,7 +281,8 @@ async function act(url, ask, okLabel){
   if (!r.ok) { await modal({title: 'No se pudo', text: t, kind: 'bad'}); location.reload(); return; }
   if (t !== 'Pedido enviado') {
     if (t && t !== 'ok') await modal({title: 'Listo', text: t, kind: 'ok'});
-    if (url.includes('/api/prueba/borrar')) location.search = '?dia=todo';  // la vista del dia borrado ya no existe
+    if (url.includes('/api/prueba/borrar'))  // la vista del dia borrado ya no existe
+      location.search = '?camara=' + encodeURIComponent(cam) + '&dia=todo';
     else location.reload();
     return;
   }
@@ -644,11 +655,12 @@ def camera_html(store, cam, params_meta, status, view):
     h.append("</div>")
     # selector de dia
     h.append("<div class=days>")
-    h.append(f"<a href='?dia=todo' class='{'active' if view == 'todo' else ''}'>Todas las pruebas</a>")
+    qc = f"?camara={esc(cam.id)}&"
+    h.append(f"<a href='{qc}dia=todo' class='{'active' if view == 'todo' else ''}'>Todas las pruebas</a>")
     for s in sessions:
         st = {"running": "en curso", "finished": "completa", "stopped": "detenida"}.get(s["status"], s["status"])
         act = "active" if str(view) == str(s["id"]) else ""
-        link = f"<a href='?dia={s['id']}' class='{act}'>Día {s['day']}<small>{fmt_ts(s['started_ts'])} · {st}</small></a>"
+        link = f"<a href='{qc}dia={s['id']}' class='{act}'>Día {s['day']}<small>{fmt_ts(s['started_ts'])} · {st}</small></a>"
         if s["status"] == "running":
             h.append(f"<span class=day>{link}</span>")
             continue
@@ -793,8 +805,9 @@ def scenes_html(store, cam, params_meta):
     return "".join(h)
 
 
+NEW_TAB = "__nueva"
 ADD_CAMERA = (
-    "<details class='card addcam'><summary>Agregar cámara</summary>"
+    "<section class='card addcam'><h1>Agregar cámara</h1>"
     "<form onsubmit=\"return addCamera(event)\" autocomplete=off>"
     "<p class=t-sub style='font-size:13.5px;margin:8px 0 14px'>Por ejemplo la cámara de salida. Usa los mismos "
     "bloques y límites que la primera cámara, con sus propios datos, pruebas y respaldos. Se prueba la "
@@ -805,12 +818,31 @@ ADD_CAMERA = (
     "placeholder='192.168.1.65' inputmode=decimal></div>"
     "<div><label for=ac-us>Usuario</label><input id=ac-us name=user required></div>"
     "<div><label for=ac-pw>Contraseña</label><input id=ac-pw name=password type=password required></div>"
-    "<button type=submit data-act>Agregar</button></div><p class=msg role=status></p></form></details>")
+    "<button type=submit data-act>Agregar</button></div><p class=msg role=status></p></form></section>")
 
 
-def render(store, cams_meta, view="todo"):
-    """cams_meta: lista de (cam, params_meta, status_dict)."""
-    body = "".join(camera_html(store, c, pm, st, view) for c, pm, st in cams_meta) + ADD_CAMERA
+def tabs_html(cams_meta, sel):
+    """Una pestana por camara (con su estado) y una para agregar otra."""
+    h = ["<nav class=camtabs aria-label='Cámaras'>"]
+    for c, _, st in cams_meta:
+        cur = " aria-current=page" if c.id == sel else ""
+        dot = "ok" if st.get("connected") else "bad"
+        h.append(f"<a href='?camara={esc(c.id)}'{cur}><span class='dot {dot}' title='"
+                 f"{'En línea' if dot == 'ok' else 'Sin conexión'}'></span>{esc(c.location or c.id)}</a>")
+    cur = " aria-current=page" if sel == NEW_TAB else ""
+    h.append(f"<a class=add href='?camara={NEW_TAB}'{cur}>+ Agregar cámara</a></nav>")
+    return "".join(h)
+
+
+def render(store, cams_meta, view="todo", sel=None):
+    """cams_meta: lista de (cam, params_meta, status_dict). sel: camara a
+    mostrar (pestana); por defecto la primera."""
+    ids = [c.id for c, _, _ in cams_meta]
+    if sel != NEW_TAB and sel not in ids:
+        sel = ids[0] if ids else NEW_TAB
+    body = tabs_html(cams_meta, sel) + ("".join(
+        camera_html(store, c, pm, st, view) for c, pm, st in cams_meta if c.id == sel)
+        if sel != NEW_TAB else ADD_CAMERA)
     return (f"<!DOCTYPE html><html lang=es><head><meta charset=utf-8>"
             f"<meta name=viewport content='width=device-width,initial-scale=1'>"
             f"<title>Afinado ANPR · Aditum</title>"
