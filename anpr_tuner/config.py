@@ -85,7 +85,8 @@ class Camera:
     low_traffic_per_day: int = 150
     low_traffic_min_samples: int = 8
     low_traffic_max_samples: int = 40
-    low_traffic_max_days: float = 5
+    experiment_max_days: float = 5  # un experimento sin decidir se cierra despues
+    start_margin_minutes: int = 15  # no empezar un cambio si el bloque esta por terminar
     light_groups: dict = field(default_factory=dict)
 
     def group_of(self, wname):
@@ -213,7 +214,8 @@ def load(path):
             low_traffic_per_day=int(c.get("low_traffic_per_day", 150)),
             low_traffic_min_samples=int(c.get("low_traffic_min_samples", 8)),
             low_traffic_max_samples=int(c.get("low_traffic_max_samples", 40)),
-            low_traffic_max_days=float(c.get("low_traffic_max_days", 5)),
+            experiment_max_days=float(c.get("experiment_max_days", c.get("low_traffic_max_days", 5))),
+            start_margin_minutes=int(c.get("start_margin_minutes", 15)),
             light_groups=groups,
             baseline_samples=int(c.get("baseline_samples",
                                        c.get("minimum_vehicle_samples", 30))),

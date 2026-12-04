@@ -241,6 +241,7 @@ cameras:
     operating_mode: commissioning
     tuning_windows: [{name: todo, start: "00:00", end: "23:59"}]
     low_traffic: off
+    start_margin_minutes: 0
     minimum_vehicle_samples: 10
     baseline_samples: 10
     change_cooldown_minutes: 0
@@ -755,6 +756,57 @@ class TestLowTraffic(TestEngine):
         self.feed_plates(["ABC123"] * 5)
         self.assertFalse(self.ag.low_traffic())
         self.assertEqual(session_hours(self.store, self.cam), 24)
+
+    def test_compares_block_by_block(self):
+        # la base del grupo mezcla un bloque facil (a) y uno dificil (a2)
+        self.ag.tick()
+        self.feed_plates(["ABC123"] * 8)
+        self.win = "a2"
+        self.feed_plates([""] * 8)
+        self.ag.tick()
+        exp = self.ag.state("experiment")
+        self.assertIsNotNone(exp)
+        exp["warm_until"] = 0
+        self.ag.set_state("experiment", exp)
+        # el cambio se prueba en el bloque dificil: 50% contra 0% de ese bloque
+        self.feed_plates(["ABC123", ""] * 4)
+        self.ag.tick()
+        self.assertEqual(self.status(exp), "kept")  # contra el 50% del grupo no se veria
+        res = json.loads(self.store.one("select result from experiments where id=?", exp["id"])["result"])
+        self.assertEqual(res["baseline"]["rate"], 0.0)
+        self.assertEqual(res["baseline"]["rate_pooled"], 0.5)
+
+    def test_normal_mode_pauses_on_block_change(self):
+        self.cam.low_traffic = "off"
+        self.ag.tick()
+        self.feed_plates(["ABC123", ""] * 6)
+        self.ag.tick()
+        exp = self.ag.state("experiment")
+        self.assertIsNotNone(exp)
+        self.assertFalse(exp["lt"])
+        self.win = "b"
+        self.ag.tick()
+        self.assertEqual(self.status(exp), "running")  # en pausa, no inconcluso
+        self.assertIn("a", self.ag.state("paused_experiments"))
+        self.win = "a2"  # otro bloque (sin grupo en modo normal): sigue en pausa
+        self.ag.tick()
+        self.assertIsNone(self.ag.state("experiment"))
+        self.win = "a"
+        self.ag.tick()
+        self.assertEqual(self.ag.state("experiment")["id"], exp["id"])
+        self.assertEqual(self.ag.read_current(force=True)[exp["key"]], exp["new"])
+
+    def test_no_start_right_before_block_ends(self):
+        from datetime import datetime as dtm
+        del self.cam.window_at  # ventanas reales
+        x = C.Window("x", C.DAYS, datetime_time(8), datetime_time(10))
+        y = C.Window("y", C.DAYS, datetime_time(10), datetime_time(12))
+        self.cam.windows = [x, y]
+        self.cam.start_margin_minutes = 15
+        d = dtm(2026, 12, 7, 9, 50)
+        self.assertTrue(self.ag._unit_ends_soon(x, d, ["x"]))
+        self.assertFalse(self.ag._unit_ends_soon(x, d, ["x", "y"]))  # sigue su grupo
+        self.assertFalse(self.ag._unit_ends_soon(x, d.replace(hour=9, minute=0), ["x"]))
 
     def test_labels(self):
         lab = quality.resident_labels({"CCO385": 3, "CCQ385": 1, "BZF683": 1, "CBP212": 2, "CBP21": 1})

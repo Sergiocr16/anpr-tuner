@@ -44,6 +44,12 @@ cameras:
     change_cooldown_minutes: 15
     max_changes_per_day: 8
     auto_rollback_drop: 0.20       # caida de tasa que revierte antes de completar la muestra
+    # Un experimento sin decidir se pausa al cambiar de bloque o terminar la
+    # prueba y sigue cuando vuelve su bloque; despues de experiment_max_days se
+    # cierra como inconcluso. No se empieza un cambio si al bloque le quedan
+    # menos de start_margin_minutes (salvo que siga uno del mismo grupo).
+    experiment_max_days: 5
+    start_margin_minutes: 15
 
     # Modo bajo transito (condominios pequenos, pocos carros por dia). Con
     # "auto" se activa si pasan menos de low_traffic_per_day vehiculos por dia.
@@ -53,14 +59,13 @@ cameras:
     #   placas que se repiten (residentes): CCQ385 junto a CCO385 x3 = mal leida;
     # - se decide con low_traffic_min_samples por lado en cuanto la diferencia
     #   es clara; si no, se sigue juntando hasta low_traffic_max_samples o
-    #   low_traffic_max_days (despues: inconcluso y se revierte);
+    #   experiment_max_days (despues: inconcluso y se revierte);
     # - un experimento se pausa al salir de su grupo y sigue al volver; si la
     #   prueba del dia termina sin decidirlo, sigue en la prueba siguiente.
     low_traffic: auto              # auto | on | off
     low_traffic_per_day: 150
     low_traffic_min_samples: 8
     low_traffic_max_samples: 40
-    low_traffic_max_days: 5
     light_groups:
       noche: [noche, madrugada]                 # IR
       transicion: [amanecer, atardecer]         # cambio IR <-> color

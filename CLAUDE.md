@@ -150,6 +150,16 @@ probar contra la `data/` ni el `.env` reales.
   (con el motivo) si hay prueba en curso o si el horario no está verificado.
 - Dos pestañas con IPs distintas **no** sirven: escriben la misma cámara.
 
+### Experimentos que cruzan bloques (ambos modos)
+
+- Un experimento nunca se cierra por cambio de bloque, fin de la prueba o
+  reinicio del motor: se pausa (`Agent._park`, `state.paused_experiments` por
+  bloque o grupo) y se reanuda cuando vuelve su bloque con una prueba en curso.
+  Después de `experiment_max_days` se decide con lo que haya.
+- No se empieza un cambio si al bloque le quedan menos de
+  `start_margin_minutes` (15), salvo que el bloque siguiente sea del mismo
+  grupo (`_unit_ends_soon`).
+
 ### Modo bajo tránsito (condominios pequeños)
 
 Con 10–40 carros al día, 9 bloques × 30 de base + 30 de prueba nunca se
@@ -167,14 +177,19 @@ vehículos/día en los últimos 7 días; el motor lo guarda en `state.low_traffi
   (8) por lado. Se conserva si P(mejora) ≥ 0.95 y se revierte si ≤ 0.10 (Beta,
   `prob_better`). La calidad de placa decide solo si la lectura empata. Si no
   hay claridad, se sigue juntando hasta `low_traffic_max_samples` o
-  `low_traffic_max_days`; después queda inconcluso y se revierte.
+  `experiment_max_days`; después queda inconcluso y se revierte.
+- **Comparación bloque por bloque** (`_lt_stats(like=...)`): la línea base del
+  grupo se pondera con la mezcla de bloques en que cayeron los carros del
+  candidato (post-estratificación). Así un cambio probado en un bloque difícil
+  no se compara contra el promedio del grupo. `result.baseline.rate_pooled`
+  guarda la tasa sin ponderar.
 - **Pausa:** fuera de su grupo el experimento pasa a `state.paused_experiments`
   y la cámara vuelve a la estable del bloque. Al volver al grupo se reanuda. Al
   detener el motor también se pausa (`Agent.shutdown`).
 - La prueba dura siempre `session_hours` (un día). Al terminar, el experimento
   sin decidir queda en pausa y se reanuda en la prueba siguiente, salvo que la
   config de partida haya cambiado (respaldo restaurado), el día se haya
-  borrado o pasen `low_traffic_max_days`.
+  borrado o pasen `experiment_max_days`.
 
 ### Horario de escenas de la cámara
 

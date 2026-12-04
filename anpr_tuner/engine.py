@@ -711,30 +711,21 @@ class Agent:
     def _tick_tuning(self, win, dt, supervised, active=True):
         exp = self.state("experiment")
         if not active:
-            # sin prueba no se experimenta. En bajo transito el experimento sin
-            # decidir queda en pausa y sigue en la prueba del dia siguiente
+            # sin prueba no se experimenta: el experimento sin decidir queda en
+            # pausa y sigue en la prueba del dia siguiente
             win = None
-            if exp and exp.get("lt"):
-                self._park(exp)
-                exp = None
-            elif exp:
-                self._finish(exp, force=True)
-                exp = None
         if not win:
-            if exp and exp.get("lt"):
-                self._park(exp)
-            elif exp:
-                self._finish(exp, force=True)
+            if exp:
+                self._park(exp)  # sigue en la proxima prueba, en su bloque
             _, target = self.store.stable(self.cam.id, DEFAULT_WINDOW)
             if target and self.current_hash != config_hash(target):
                 n = self.restore(target, "fuera-de-ventana")
                 self.log(f"fuera de ventana: restaurada config estable ({n} cambios)")
             return
         if exp and win.name not in exp.get("windows", [exp["window"]]):
-            if exp.get("lt"):
-                self._park(exp)  # sigue cuando vuelva una ventana de su grupo
-            else:
-                self._finish(exp, force=True)
+            # cambio de bloque: se pausa (no se cierra) y sigue cuando vuelva su
+            # bloque o grupo, asi una mejora no se pierde por falta de tiempo
+            self._park(exp)
             exp = None
         st_hash, st_params = self.store.stable(self.cam.id, win.name)
         if st_hash is None:
@@ -767,6 +758,8 @@ class Agent:
         last = self.state("last_change_ts", 0)
         if time.time() - last < self.cam.change_cooldown_minutes * 60:
             return
+        if self._unit_ends_soon(win, dt, uwins):
+            return  # no se empieza un cambio que se cortaria enseguida
         today = f"{dt:%Y-%m-%d}"
         n_today = self.store.one("select count(*) c from experiments where camera=? and day=?",
                                  self.cam.id, today)["c"]
@@ -786,6 +779,20 @@ class Agent:
                 return
             self.set_state("proposal", None)
         self._start(win, light, key, val, hyp, base, today, uwins if lt else None)
+
+    def _unit_ends_soon(self, win, dt, uwins):
+        """True si el bloque termina en menos de start_margin_minutes y el
+        siguiente no es del mismo grupo."""
+        m = self.cam.start_margin_minutes
+        if m <= 0:
+            return False
+        now_m = dt.hour * 60 + dt.minute
+        end_m = win.end.hour * 60 + win.end.minute
+        left = (end_m - now_m) % 1440
+        if left >= m:
+            return False
+        nxt = self.cam.window_at(dt + timedelta(minutes=left + 1))
+        return not (nxt and nxt.name in uwins)
 
     def _dominant_lighting(self, win):
         r = self.store.one(
@@ -834,6 +841,8 @@ class Agent:
         if exp.get("lt"):
             return self._finish_lt(exp, force)
         cam = self.cam
+        if time.time() - exp["started"] > cam.experiment_max_days * 86400:
+            force = True  # demasiado viejo: se decide con lo que haya
         new = self.store.stats(cam.id, exp["new_hash"], experiment_id=exp["id"])
         base = self.store.stats(cam.id, exp["base_hash"], window=exp["window"],
                                 lighting=exp["lighting"], since=time.time() - 7 * 86400)
@@ -897,11 +906,11 @@ class Agent:
         """Eventos que cuentan de una config: del experimento, o (linea base)
         de las ventanas del grupo en los ultimos 14 dias."""
         if exp_id is not None:
-            return self.store.q("select plate, format_ok, quality from events where camera=?"
+            return self.store.q("select plate, format_ok, quality, window from events where camera=?"
                                 " and experiment_id=? and ignored is null", self.cam.id, exp_id)
         marks = ",".join("?" * len(windows))
         return self.store.q(
-            f"select plate, format_ok, quality from events where camera=? and config_hash=?"
+            f"select plate, format_ok, quality, window from events where camera=? and config_hash=?"
             f" and window in ({marks}) and ignored is null and experiment_id is null and ts>?",
             self.cam.id, h, *windows, time.time() - 14 * 86400)
 
@@ -913,27 +922,52 @@ class Agent:
             counts[r["plate"]] = r["c"]
         return quality.resident_labels(counts)
 
-    def _lt_stats(self, rows, labels=None):
+    def _lt_stats(self, rows, labels=None, like=None):
         """Exito por vehiculo = texto con formato de placa que no es una mala
-        lectura de un residente. Ademas: confirmadas/mal leidas y calidad."""
+        lectura de un residente. Ademas: confirmadas/mal leidas y calidad.
+
+        like (filas del candidato): la linea base se pondera bloque por bloque
+        con la mezcla de bloques del candidato (post-estratificacion). Asi un
+        cambio probado sobre todo en un bloque dificil (sol bajo) se compara
+        con la base de ese mismo bloque y no con la del grupo entero."""
         labels = self._resident_labels() if labels is None else labels
         n = len(rows)
         lab = [labels.get(r["plate"]) for r in rows]
-        ok = sum(1 for r, l in zip(rows, lab) if r["format_ok"] and l != 0)
+        succ = [1 if r["format_ok"] and l != 0 else 0 for r, l in zip(rows, lab)]
         qs = [r["quality"] or 0.0 for r in rows]
+        rate = sum(succ) / n if n else 0.0
         mq = sum(qs) / n if n else 0.0
         var = sum((q - mq) ** 2 for q in qs) / (n - 1) if n > 1 else 0.0
-        return {"n": n, "ok": ok, "rate": ok / n if n else 0.0,
-                "confirmed": sum(1 for l in lab if l == 1), "misread": sum(1 for l in lab if l == 0),
-                "q": round(mq, 4), "q_var": var}
+        out = {"n": n, "ok": sum(succ), "rate": rate,
+               "confirmed": sum(1 for l in lab if l == 1), "misread": sum(1 for l in lab if l == 0),
+               "q": round(mq, 4), "q_var": var}
+        if like and n:
+            by = {}
+            for r, sc, q in zip(rows, succ, qs):
+                by.setdefault(r["window"], []).append((sc, q))
+            mix = {}
+            for r in like:
+                mix[r["window"]] = mix.get(r["window"], 0) + 1
+            srate = sq = 0.0
+            for w, c in mix.items():
+                g = by.get(w)  # sin base en ese bloque: la del grupo
+                wr = sum(x for x, _ in g) / len(g) if g else rate
+                wq = sum(y for _, y in g) / len(g) if g else mq
+                srate += c / len(like) * wr
+                sq += c / len(like) * wq
+            out.update(rate_pooled=round(rate, 4), rate=srate, ok=srate * n, q=round(sq, 4),
+                       by_window={w: {"n": len(g), "rate": round(sum(x for x, _ in g) / len(g), 4)}
+                                  for w, g in by.items()})
+        return out
 
     def _finish_lt(self, exp, force=False):
         """Decision secuencial: se evalua en cada tick y se cierra en cuanto la
         diferencia es clara. Revertir exige menos evidencia que conservar."""
         cam = self.cam
         labels = self._resident_labels()
-        new = self._lt_stats(self._lt_rows(exp["new_hash"], None, exp["id"]), labels)
-        base = self._lt_stats(self._lt_rows(exp["base_hash"], exp["windows"]), labels)
+        new_rows = self._lt_rows(exp["new_hash"], None, exp["id"])
+        new = self._lt_stats(new_rows, labels)
+        base = self._lt_stats(self._lt_rows(exp["base_hash"], exp["windows"]), labels, like=new_rows)
         p_up = prob_better(base["ok"], base["n"], new["ok"], new["n"])
         se = math.sqrt(base["q_var"] / max(base["n"], 1) + new["q_var"] / max(new["n"], 1))
         dq = new["q"] - base["q"]
@@ -943,7 +977,7 @@ class Agent:
                   "quality_delta": round(dq, 4), "p_calidad": round(pq, 3),
                   "snapshot_after": exp.get("snap_after")}
         mn = cam.low_traffic_min_samples
-        old = time.time() - exp["started"] > cam.low_traffic_max_days * 86400
+        old = time.time() - exp["started"] > cam.experiment_max_days * 86400
         if new["n"] >= 4 and p_up <= 0.05 and new["rate"] < base["rate"] - cam.auto_rollback_drop:
             return self._close_experiment(exp, "reverted", dict(result, reason="caida fuerte temprana"))
         if new["n"] < mn or base["n"] < mn:
@@ -969,6 +1003,8 @@ class Agent:
         """Pausa un experimento de bajo transito: queda guardado por grupo y la
         camara vuelve a la config estable del bloque actual (lo hace el tick)."""
         paused = self.state("paused_experiments") or {}
+        exp = dict(exp, unit=exp.get("unit") or exp["window"],
+                   windows=exp.get("windows") or [exp["window"]])
         paused[exp["unit"]] = dict(exp, paused_at=time.time())
         self.set_state("paused_experiments", paused)
         self.set_state("experiment", None)
@@ -1008,13 +1044,11 @@ class Agent:
             self.set_state("paused_experiments", None)
 
     def shutdown(self):
-        """Al detener el motor: un experimento de bajo transito se pausa (sigue
-        cuando haya prueba en curso); uno normal se cierra."""
+        """Al detener el motor el experimento se pausa: sigue cuando haya
+        prueba en curso y vuelva su bloque."""
         exp = self.state("experiment")
-        if exp and exp.get("lt"):
+        if exp:
             self._park(exp)
-        elif exp:
-            self._finish(exp, force=True)
 
     def _expected_gap(self, window):
         r = self.store.one("select count(*) c, max(ts)-min(ts) span from events where camera=?"

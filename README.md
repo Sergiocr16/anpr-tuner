@@ -66,6 +66,12 @@ Se cambian en `cameras.yaml` (`tuning_windows`).
   la tasa es igual y la placa sale más grande y nítida.
 - **Revierte** el cambio si empeora, si la tasa cae fuerte en los primeros 10
   vehículos o si tras un cambio de zoom dejan de llegar eventos.
+- Un cambio **no se pierde** cuando termina su bloque: queda en pausa y sigue
+  al día siguiente en el mismo bloque, hasta decidirse (máximo 5 días). Tampoco
+  se empieza un cambio a menos de 15 minutos del fin del bloque.
+- En bajo tránsito la comparación es **bloque contra bloque**: si el cambio se
+  probó sobre todo en la tarde, se compara con la línea base de la tarde y no
+  con el promedio del día.
 
 ### Varias cámaras (entrada y salida)
 
