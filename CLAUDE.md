@@ -158,7 +158,7 @@ su propio juego de ajustes. Reglas en `engine.py`:
   `tuner.py escenas aplicar|revertir` dejan `state.scene_request` y `tick()`
   lo ejecuta. `tuner.py escenas plan` es solo lectura.
 - Respaldos manuales (`backups.py`, tarjeta "Respaldos de la cámara",
-  `tuner.py respaldo lista|crear|restaurar <id>`): guardan el horario, el
+  `tuner.py respaldo lista|crear|restaurar|borrar <id>`): guardan el horario, el
   documento de imagen de cada escena y el del video en `data/<cam>/respaldos/`.
   Restaurar verifica la relectura y redefine `__default__`. Siguen el mismo
   patrón de pedido (`state.backup_request`) y no corren durante una prueba.

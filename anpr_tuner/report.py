@@ -205,7 +205,7 @@ function modal(o){
 }
 async function act(url, ask, okLabel){
   const cam = new URL(url, location.href).searchParams.get('camara');
-  const danger = /restaur|detener|volver/i.test(url + ' ' + (ask || ''));
+  const danger = /restaur|detener|volver|borrar/i.test(url + ' ' + (ask || ''));
   if (ask && !(await modal({title: 'Confirmar', text: ask, ok: okLabel || 'Sí, continuar',
                             cancel: 'Cancelar', danger}))) return;
   let r, t;
@@ -217,7 +217,11 @@ async function act(url, ask, okLabel){
     return;
   }
   if (!r.ok) { await modal({title: 'No se pudo', text: t, kind: 'bad'}); location.reload(); return; }
-  if (t !== 'Pedido enviado') { location.reload(); return; }
+  if (t !== 'Pedido enviado') {
+    if (t && t !== 'ok') await modal({title: 'Listo', text: t, kind: 'ok'});
+    location.reload();
+    return;
+  }
   modal({title: 'Trabajando…', busy: true,
          text: 'El motor está ejecutando el pedido en la cámara. Puede tardar hasta un minuto; no cierres esta página.'});
   const t0 = Date.now();
@@ -541,6 +545,12 @@ def backups_html(store, cam, params_meta):
                 btn = (f"<button class=danger data-act onclick=\"act('/api/respaldo/restaurar?camara={cid}"
                        f"&id={esc(b['id'])}','¿Volver la cámara a este respaldo? Pasa a ser la "
                        f"configuración inicial.')\">Restaurar</button>")
+            if not pending:
+                warn = ("Es el respaldo ORIGINAL de la instalación: si lo borras no se puede recuperar. "
+                        if "ORIGINAL" in (b.get("note") or "") else "")
+                btn += (f" <button class=ghost data-act onclick=\"act('/api/respaldo/borrar?camara={cid}"
+                        f"&id={esc(b['id'])}','{warn}¿Borrar el respaldo del {fmt_ts(b['at'])}? "
+                        f"No cambia nada en la cámara.','Sí, borrar')\">Borrar</button>")
             note = f"<br><small class=t-sub>{esc(b['note'])}</small>" if b.get("note") else ""
             h.append(f"<tr><td class=mono>{fmt_ts(b['at'])}{note}</td><td class=mono>{esc(b['active_scene'])}</td>"
                      f"<td>{esc(SCHEDULE_LABEL.get(b['schedule_mode'], b['schedule_mode']))}</td>"

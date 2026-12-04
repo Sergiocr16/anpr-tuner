@@ -453,6 +453,11 @@ cameras:
                 st = json.loads(r.read())
             self.assertEqual(st, {"pending": False, "last": None})
             self.assertEqual(call("/api/estado?camara=x", headers={"Authorization": auth}), 404)
+            hh = {"Authorization": auth, "X-Requested-With": "anpr-tuner"}
+            self.assertEqual(call("/api/respaldo/borrar?camara=cam1&id=../x", "POST", hh), 404)
+            self.assertEqual(call("/api/respaldo/borrar?camara=cam1&id=20260101-000000", "POST", hh), 404)
+            self.assertEqual(call("/api/respaldo/borrar?camara=cam1&id=20260101-000000", "POST",
+                                  {"Authorization": auth}), 403)  # sin cabecera anti-CSRF
             self.assertEqual(call("/api/prueba/detener?camara=cam1", "POST",
                                   {"Authorization": auth}), 403)  # sin cabecera anti-CSRF
             h = {"Authorization": auth, "X-Requested-With": "anpr-tuner"}
@@ -786,6 +791,11 @@ class TestSceneApply(TestEngineScenes):
             self.assertEqual(scenes._leaves(self.fake.images[sc]), scenes._leaves(doc), sc)
         with self.assertRaises(scenes.SceneError):
             backups.restore(self.ag, "../../x")
+        backups.delete(self.ag.dir, bid)
+        self.assertEqual(backups.list_backups(self.ag.dir), [])
+        for bad in ("../../x", bid, ""):
+            with self.assertRaises(scenes.SceneError):
+                backups.delete(self.ag.dir, bad)
 
     def test_backup_refused_during_session(self):
         from anpr_tuner import backups

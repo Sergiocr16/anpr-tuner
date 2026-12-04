@@ -12,7 +12,7 @@ Comandos principales (ver README.md):
   approve/reject   modo supervisado
   finalize         congela las configuraciones ganadoras (aprobacion humana)
   escenas          plan | aplicar | revertir el horario de escenas de la camara
-  respaldo         lista | crear | restaurar <id>: respaldos manuales de la imagen
+  respaldo         lista | crear | restaurar <id> | borrar <id>: respaldos manuales
   resume / unlock / rollback
 """
 import argparse
@@ -370,6 +370,17 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
                 return self._send(409, "no hay prueba en curso")
             log(f"[{cam.id}] prueba dia {sess['day']} detenida desde el panel")
             return self._send(200, "ok")
+        if path == "/api/respaldo/borrar":
+            bid = (urllib.parse.parse_qs(query).get("id") or [""])[0]
+            pend = store.get_state(cam.id, "backup_request") or {}
+            if pend.get("id") == bid:
+                return self._send(409, "Ese respaldo se está restaurando")
+            try:
+                backups.delete(os.path.join(self.directory, cam.id), bid)
+            except scenes.SceneError as e:
+                return self._send(404, str(e))
+            log(f"[{cam.id}] respaldo {bid} borrado desde el panel")
+            return self._send(200, "Respaldo borrado")
         if path in ("/api/respaldo/crear", "/api/respaldo/restaurar"):
             if store.get_state(cam.id, "backup_request"):
                 return self._send(409, "Ya hay un pedido en curso")
@@ -623,6 +634,15 @@ def cmd_respaldo(a):
                 print(f"   {b['id']}  escena activa {b['active_scene']}, horario {b['schedule_mode']}, "
                       f"{len(b['scenes'])} escenas {b.get('note') or ''}")
             continue
+        if a.accion == "borrar":
+            if not a.id:
+                sys.exit("falta el id del respaldo (ver 'tuner.py respaldo lista')")
+            if input(f"Escribir BORRAR para eliminar el respaldo {a.id}: ").strip() != "BORRAR":
+                print("cancelado")
+                continue
+            backups.delete(os.path.join(s.data_dir, cam.id), a.id)
+            log(f"[{cam.id}] respaldo {a.id} borrado")
+            continue
         req = {"action": "create" if a.accion == "crear" else "restore", "at": time.time()}
         if req["action"] == "restore":
             if not a.id:
@@ -715,7 +735,7 @@ def main():
     sp.add_parser("unlock").set_defaults(f=cmd_unlock)
     sp.add_parser("rollback").set_defaults(f=cmd_rollback)
     p = sp.add_parser("respaldo")
-    p.add_argument("accion", choices=["lista", "crear", "restaurar"])
+    p.add_argument("accion", choices=["lista", "crear", "restaurar", "borrar"])
     p.add_argument("id", nargs="?")
     p.set_defaults(f=cmd_respaldo)
     p = sp.add_parser("escenas")

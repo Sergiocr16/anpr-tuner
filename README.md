@@ -159,7 +159,7 @@ termine la puesta en marcha.
 | `tuner.py validate <id> correct\|wrong [--plate X]` | Validación humana de una lectura |
 | `tuner.py escenas plan` | Muestra el horario de escenas propuesto (solo lectura) |
 | `tuner.py escenas aplicar` / `revertir` | Escribe ese horario en la cámara / vuelve al original |
-| `tuner.py respaldo lista` / `crear` / `restaurar <id>` | Respaldos manuales de la imagen (horario, escenas, video) |
+| `tuner.py respaldo lista` / `crear` / `restaurar <id>` / `borrar <id>` | Respaldos manuales de la imagen (horario, escenas, video) |
 | `tuner.py finalize` | Congela las configuraciones ganadoras (paso a producción) |
 | `tuner.py rollback` | Restaura la configuración inicial de la cámara |
 | `tuner.py resume` / `unlock` | Levanta una suspensión o el candado de contraseña |

@@ -32,6 +32,17 @@ def list_backups(cam_dir):
     return out
 
 
+def delete(cam_dir, bid):
+    """Borra un respaldo (solo archivos en la Pi; no toca la camara)."""
+    import shutil
+    if not ID_RE.match(bid or ""):
+        raise scenes.SceneError("respaldo inválido")
+    d = os.path.join(cam_dir, "respaldos", bid)
+    if not os.path.exists(os.path.join(d, "meta.json")):
+        raise scenes.SceneError(f"no existe el respaldo {bid}")
+    shutil.rmtree(d)
+
+
 def _paths(ag):
     sk, sck, img = scenes._keys(ag)
     stream = next((p["path"] for p in ag.params.values() if p.get("source") == "streaming101"), None)
