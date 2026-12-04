@@ -100,6 +100,7 @@ Flujo:
 cd ~/anpr-tuner
 (setsid nohup python3 -I tuner.py run --serve --bind 127.0.0.1 --port 8090 >> data/run.out 2>&1 < /dev/null &)
 kill $(pgrep -f "^python3 -I tuner.py run")   # detener (el ^ evita matar el propio shell)
+while pgrep -f "^python3 -I tuner.py run" >/dev/null; do sleep 1; done   # esperar: al detenerse restaura la camara y libera el 8090
 tail -f data/run.out
 ```
 

@@ -1,150 +1,201 @@
 # anpr-tuner
 
-Optimización autónoma de la imagen de cámaras **Hikvision ANPR** para
-maximizar la lectura **correcta** de placas. Habla directo con la cámara por
-**ISAPI** (la interfaz de su portal web local). No depende de otros sistemas.
+Afinado autónomo de la imagen de cámaras **Hikvision ANPR** para leer más
+placas, y leerlas bien. Corre en una Raspberry Pi junto a la cámara. Prueba
+cambios de configuración (zoom, exposición, ganancia, luz IR, WDR…) uno a la
+vez, mide el resultado con vehículos reales y conserva solo lo que mejora la
+lectura.
 
-Ciclo por cámara y por ventana horaria:
+- Habla directo con la cámara por **ISAPI** (su interfaz web local). No
+  depende de ningún otro sistema.
+- Afina por **bloques de luz** durante un día completo: cada bloque termina
+  con su propia configuración.
+- Se maneja desde un **panel web**. Ahí se inicia una prueba de 24 h y se ve,
+  por bloque, cómo mejoró la placa en cada cambio.
+
+> Repositorio privado. Las credenciales y las imágenes de placas nunca se
+> versionan: ver [Datos y privacidad](#datos-y-privacidad).
+
+## Cómo funciona
 
 ```
-OBSERVAR → MEDIR → MODIFICAR (1 parámetro) → RECOPILAR MUESTRAS → COMPARAR → CONSERVAR / REVERTIR
+OBSERVAR → MEDIR → CAMBIAR 1 PARÁMETRO → RECOPILAR VEHÍCULOS → COMPARAR → CONSERVAR / REVERTIR
 ```
 
-## Seguridad (no negociable, en el código)
+1. **Descubrimiento (solo lectura).** Identifica modelo y firmware, guarda un
+   respaldo completo de la configuración y deriva los parámetros ajustables
+   de lo que la cámara reporta. No se asume nada por modelo.
+2. **Verificación de escritura.** Cada parámetro se cambia, se relee, se
+   restaura y se relee otra vez. Solo los que pasan esa prueba pueden usarse.
+3. **Prueba de 24 h.** En cada bloque mide una línea base y elige el cambio
+   más prometedor según los problemas que ve en las placas: placa pequeña,
+   desenfoque por movimiento, sobre o subexposición, ruido. Lo aplica,
+   recopila vehículos y decide si lo conserva o lo revierte.
+4. **Resultado.** La mejor configuración de cada bloque, la evolución de la
+   placa en cada mejora y lo que se descartó. Al pasar a producción, ese
+   horario se congela.
 
-- **Escritura solo a rutas verificadas**: un parámetro existe para el motor solo
-  si la cámara lo devuelve en sus documentos **y** declara su rango/opciones en
-  sus capacidades, **y** pasó la prueba de cambiar→releer→restaurar→releer.
-- **Lista negra fija** (`isapi.FORBIDDEN_WRITE`): relé y salidas de alarma, listas
-  de placas, barrera, linkage, eventos, usuarios, red, hora/NTP, firmware,
-  reinicio, reset de fábrica. Se bloquea aunque alguien la registre por error.
-- **Dos `401` seguidos ⇒ candado en disco** (Hikvision bloquea el usuario tras
-  intentos fallidos). Se levanta con `tuner.py unlock` tras revisar `.env`.
-- Error de comunicación al escribir ⇒ **suspende** y restaura la última
-  configuración estable. Se reanuda con `tuner.py resume`.
-- Respaldo de cada documento antes de cada cambio (`data/<cam>/docs/`) y
-  respaldo completo exportable de la cámara en el descubrimiento.
-- Credenciales solo en `.env` (permisos 600, fuera de git). Placas e imágenes
-  solo en `data/` (permisos 700, fuera de git). Nada sale a servicios externos.
+### Bloques del día
 
-## Instalación
-
-```bash
-git clone <repo> anpr-tuner && cd anpr-tuner
-cp .env.example .env && chmod 600 .env        # credenciales por cámara
-cp cameras.example.yaml cameras.yaml          # cámaras, ventanas, modo, límites
-python3 -m unittest discover -s tests         # pruebas sin red
-```
-
-Dependencias (paquetes Debian): `python3-requests python3-yaml python3-numpy python3-pil`.
-
-## Puesta en marcha
-
-```bash
-python3 -I tuner.py check            # credenciales + modelo/firmware (1 GET)
-python3 -I tuner.py discover         # solo lectura: capacidades, respaldo, parámetros
-python3 -I tuner.py verify-writes    # prueba escribir y restaurar cada parámetro
-python3 -I tuner.py run --hours 3    # o --until 21:00, o como servicio (deploy/)
-python3 -I tuner.py serve            # solo el panel: http://127.0.0.1:8090/
-python3 -I tuner.py run --serve      # motor + panel en un solo proceso
-```
-
-`discover` deja en `data/<cam>/discovery/<fecha>/` cada documento XML crudo, el
-`summary.json` (modelo, firmware, qué rutas responden) y el respaldo
-`configurationData.bin` (importable desde la web de la cámara).
-`data/<cam>/verified_params.json` lista los parámetros reales con su rol
-(`exposure_time`, `gain`, `zoom`, …). Si un rol falta o es incorrecto, se puede
-fijar con `"role_override"` en ese archivo.
-
-## Pruebas desde el panel
-
-El panel pide la **IP de la cámara, el usuario y la contraseña** y prueba la
-conexión con una sola consulta antes de guardarlos en `.env`. Una consulta
-fallida no consume más intentos. Después corre una **prueba de 24 h**
-(`session_hours`) que recorre todos los bloques del día:
+Costa Rica: amanecer 5:15–5:50, atardecer 17:20–18:05 durante todo el año.
 
 | Bloque | Horario | Luz |
 |---|---|---|
-| amanecer | 05:00–06:30 | infrarrojo → color |
-| manana_temprano | 06:30–08:30 | sol bajo |
-| manana | 08:30–10:30 | día |
-| mediodia | 10:30–13:00 | sol alto, reflejos |
-| tarde | 13:00–15:30 | día |
-| tarde_baja | 15:30–17:00 | sol lateral, contraluz |
-| atardecer | 17:00–18:30 | color → infrarrojo |
-| noche | 18:30–21:00 | infrarrojo + faros |
-| madrugada | 21:00–05:00 | infrarrojo, poco tránsito |
+| Amanecer | 05:00–06:30 | infrarrojo → color |
+| Mañana temprano | 06:30–08:30 | sol bajo, sombras largas |
+| Mañana | 08:30–10:30 | día |
+| Mediodía | 10:30–13:00 | sol alto, reflejos |
+| Tarde | 13:00–15:30 | día |
+| Tarde baja | 15:30–17:00 | sol lateral, contraluz |
+| Atardecer | 17:00–18:30 | color → infrarrojo |
+| Noche | 18:30–21:00 | infrarrojo y faros |
+| Madrugada | 21:00–05:00 | infrarrojo, poco tránsito |
 
-Cada prueba queda como Día 1, Día 2, …. La siguiente prueba parte de la mejor
-configuración que encontró la anterior en cada bloque. Sin prueba activa la
-cámara vuelve a su configuración inicial y el motor solo observa.
+Se cambian en `cameras.yaml` (`tuning_windows`).
 
-## Modos (`operating_mode`)
+### Cómo decide
+
+- **Métrica:** porcentaje de vehículos con texto en formato de placa de Costa
+  Rica. Con validaciones suficientes (placas de prueba en `known_plates` o
+  `tuner.py validate`) usa la **precisión real**. La confianza que reporta la
+  cámara no se usa para decidir.
+- La línea base y la prueba se comparan en el mismo bloque y con la misma
+  iluminación. Si la luz cambia durante la prueba, el resultado es
+  inconcluso.
+- **Conserva** el cambio si la mejora es estadísticamente significativa, o si
+  la tasa es igual y la placa sale más grande y nítida.
+- **Revierte** el cambio si empeora, si la tasa cae fuerte en los primeros 10
+  vehículos o si tras un cambio de zoom dejan de llegar eventos.
+
+## Seguridad
+
+La cámara puede abrir la barrera por sí misma, así que el código bloquea
+**siempre** cualquier escritura sobre:
+
+- relé y salidas de alarma, linkage, eventos y barrera;
+- listas de placas;
+- usuarios, red, hora;
+- firmware, reinicio y reset de fábrica.
+
+Solo escribe en rutas que el descubrimiento verificó. Con dos rechazos de
+contraseña seguidos se detiene para no bloquear el usuario de la cámara.
+Antes de cada cambio guarda el documento completo, y ante cualquier error
+restaura la última configuración estable.
+
+## Instalación
+
+Requisitos: Raspberry Pi OS / Debian con Python ≥ 3.11 y, en la misma red, la
+cámara con ISAPI habilitado.
+
+```bash
+sudo apt install -y python3-requests python3-yaml python3-numpy python3-pil
+git clone <url-del-repo-privado> ~/anpr-tuner && cd ~/anpr-tuner
+cp .env.example .env && chmod 600 .env        # completar PANEL_USER / PANEL_PASS
+cp cameras.example.yaml cameras.yaml          # id, ubicación, bloques, modo
+python3 -m unittest discover -s tests         # pruebas sin red
+```
+
+Las credenciales de la cámara se pueden dejar vacías en `.env`: el panel las
+pide al iniciar una prueba.
+
+## Uso
+
+```bash
+# iniciar motor + panel en segundo plano
+(setsid nohup python3 -I tuner.py run --serve --bind 127.0.0.1 --port 8090 >> data/run.out 2>&1 < /dev/null &)
+
+# detener (espera a que restaure la cámara y libere el puerto)
+kill $(pgrep -f "^python3 -I tuner.py run")
+while pgrep -f "^python3 -I tuner.py run" >/dev/null; do sleep 1; done
+```
+
+Abrí `http://127.0.0.1:8090` (usuario y contraseña de `.env`):
+
+1. **Iniciar prueba de 24 h:** pide IP, usuario y contraseña de la cámara,
+   prueba la conexión y, si responde, los guarda e inicia la prueba.
+2. Cada prueba queda como **Día 1, Día 2…**. Una prueba nueva parte de lo
+   mejor que encontró la anterior en cada bloque.
+3. **Detener prueba:** la cámara vuelve a su configuración inicial.
+
+Fuera de una prueba la cámara queda con su configuración inicial y el motor
+solo observa.
+
+### Acceso remoto
+
+El panel escucha solo en la Pi. Para verlo desde afuera, agregá en RemoteIoT
+un mapeo **TCP** hacia `127.0.0.1:8090`, aparte de cualquier otro servicio
+del equipo. Va sin cifrar: quitá el mapeo cuando termine la puesta en marcha.
+
+### Comandos
+
+| Comando | Qué hace |
+|---|---|
+| `tuner.py check` | Prueba la conexión y muestra modelo y firmware (1 consulta) |
+| `tuner.py discover` | Descubrimiento solo lectura y respaldo de la configuración |
+| `tuner.py verify-writes` | Verifica que cada parámetro se puede cambiar y restaurar |
+| `tuner.py run [--serve] [--hours N \| --until HH:MM]` | Motor (y panel) |
+| `tuner.py serve` | Solo el panel |
+| `tuner.py status` | Resumen por consola |
+| `tuner.py validate <id> correct\|wrong [--plate X]` | Validación humana de una lectura |
+| `tuner.py finalize` | Congela las configuraciones ganadoras (paso a producción) |
+| `tuner.py rollback` | Restaura la configuración inicial de la cámara |
+| `tuner.py resume` / `unlock` | Levanta una suspensión o el candado de contraseña |
+
+### Modos (`operating_mode` en `cameras.yaml`)
 
 | Modo | Qué hace |
 |---|---|
-| `observation` | Solo mide. No escribe nada. |
-| `supervised` | Propone un experimento y espera `tuner.py approve` / `reject`. |
-| `commissioning` | Puesta en marcha: experimenta y revierte solo dentro de las ventanas. |
-| `production` | Aplica el horario congelado por `finalize`. Sin experimentos. |
+| `observation` | Solo mide; nunca escribe |
+| `supervised` | Propone cada cambio y espera `tuner.py approve` / `reject` |
+| `commissioning` | Puesta en marcha: experimenta y revierte solo durante una prueba |
+| `production` | Aplica el horario congelado por `finalize`; sin experimentos |
 
-Fuera de las ventanas la cámara vuelve a la configuración inicial
-(`__default__`) hasta que una persona ejecute `tuner.py finalize`.
+### Como servicio (requiere sudo)
 
-## Cómo decide
+```bash
+sudo cp deploy/anpr-tuner.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now anpr-tuner
+```
 
-- **Métrica principal**: tasa de lecturas con formato de placa válido de Costa
-  Rica, que es evidencia débil. Con validaciones suficientes (≥10 por lado,
-  mediante `known_plates` o `tuner.py validate <id> correct|wrong`) usa la
-  **precisión real**. La confianza que reporta la cámara no se usa para decidir.
-- Línea base y experimento se comparan en la **misma ventana e iluminación**
-  (día/color, noche/IR, luz intensa, baja luz, amanecer y atardecer). Si la
-  iluminación cambia durante la prueba, el resultado es **inconcluso**.
-- **Se conserva** si la mejora es significativa (z ≥ 1,28), o si la tasa es
-  igual y la calidad de placa (tamaño, nitidez, exposición, ruido) mejora ≥ 0,05.
-- **Se revierte** si empeora de forma significativa, si la tasa cae más de
-  `auto_rollback_drop` tras 10 vehículos, o si tras un cambio óptico dejan de
-  llegar eventos (posible pérdida de detección).
-- La elección del siguiente parámetro sale de los diagnósticos A–F de las
-  capturas recientes. Ejemplos: placa pequeña → zoom; desenfoque por movimiento
-  → obturación más rápida; subexposición → ganancia o brillo. Las
-  combinaciones ya probadas no se repiten.
-- **Ranking**: por ventana e iluminación, la cota inferior de Wilson define
-  mejor, segunda y respaldo. Confianza **alta** solo con ≥2 días y ≥2× la
-  muestra mínima.
+## Datos y privacidad
 
-## Panel (`data/index.html`)
+| Qué | Dónde | En git |
+|---|---|---|
+| Credenciales de la cámara y del panel | `.env` (permisos 600) | No |
+| Configuración de la instalación | `cameras.yaml` | No (se versiona `cameras.example.yaml`) |
+| Placas, imágenes, base, log, respaldos de la cámara | `data/` (permisos 700) | No |
 
-Se publica con `serve` o `run --serve` en `127.0.0.1:8090`. Por defecto queda
-solo dentro de la Pi y siempre pide `PANEL_USER`/`PANEL_PASS` de `.env`. Solo
-publica el HTML y las imágenes, nunca la base, los XML, el respaldo ni el log.
-Para verlo de forma remota, crear en RemoteIoT un servicio HTTP hacia el puerto
-8090 de la Pi (el túnel llega como 127.0.0.1). Para verlo en la LAN, usar
-`--bind 0.0.0.0`. Es HTTP sin TLS: no usar `0.0.0.0` en redes compartidas.
+El panel exige usuario y contraseña. Solo publica la página y las imágenes;
+nunca la base, los XML de la cámara, los respaldos ni el log. Nada se envía a
+servicios externos.
 
-Muestra estado, imagen actual, horario recomendado y configuraciones mejor,
-segunda y respaldo con su Δ frente a la inicial. Incluye las 3 mejores
-lecturas por franja con su motivo, el rendimiento por hora, los experimentos
-con fotos antes y después, la configuración vigente, las últimas capturas
-con su diagnóstico, el historial de cambios y los **problemas físicos** que no
-se corrigen por configuración.
+## Estructura
 
-## Paso a producción
+```
+tuner.py                 CLI y servidor del panel
+anpr_tuner/
+  config.py              cameras.yaml y .env
+  isapi.py               cliente ISAPI con guardas de seguridad
+  discovery.py           descubrimiento, respaldo y verificación de escritura
+  events.py              eventos ANPR (alertStream)
+  quality.py             métricas de placa y diagnósticos
+  engine.py              motor de experimentos
+  store.py               SQLite
+  report.py              panel web
+  static/                logo
+tests/                   pruebas sin red
+deploy/                  servicio systemd
+CLAUDE.md                reglas y arquitectura para sesiones de Claude Code
+```
 
-`tuner.py finalize` (pide escribir `FINALIZAR`) congela la configuración
-estable de cada ventana en `data/<cam>/production_schedule.json`. En modo
-`production` el motor la aplica al entrar en cada ventana. Para volver a
-afinar: borrar el estado `frozen` (modo `commissioning`) o cambiar el modo en
-`cameras.yaml`.
+## Estado
 
-## Pendiente de verificar contra la cámara real
+Probado en Raspberry Pi 4 (Debian 13) con pruebas automáticas y datos
+simulados. Falta validar contra la cámara real (iDS-2CD7A46G0/P-IZHSY):
 
-Todavía no se ha corrido contra el equipo. Estas partes se confirman en
-`discover` y con los primeros eventos guardados en `data/<cam>/raw_events/`:
+- el formato de los eventos del firmware;
+- las rutas de zoom y enfoque;
+- la verificación de escritura, que hoy es manual: hasta correrla, una prueba
+  solo mide.
 
-- Formato de `alertStream` y de las imágenes del evento ANPR en este firmware.
-- Rutas de zoom y enfoque motorizados (se sondean `PTZCtrl/.../zoomFocus` y
-  `Image/.../focusConfiguration`, y solo se usan si responden con rango).
-- Región de captura ANPR, dirección del carril y tamaño de placa: el motor
-  actual ajusta **parámetros escalares**. Las regiones (polígonos) se agregan
-  cuando se conozca el XML real de esta cámara.
+Las regiones de captura y la dirección del carril todavía no se ajustan.
