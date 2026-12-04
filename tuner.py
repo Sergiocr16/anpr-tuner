@@ -18,6 +18,7 @@ Comandos principales (ver README.md):
 import argparse
 import base64
 import hmac
+import queue
 import re
 import threading
 import urllib.parse
@@ -202,6 +203,42 @@ def cmd_run(a):
 
     for cam in cams:
         make_agent(cam)
+    removals = queue.Queue()
+
+    def remove_camera(cam):
+        """Deja la camara en su configuracion inicial, la saca del motor y de
+        cameras.yaml, quita sus credenciales y archiva su carpeta de datos."""
+        ag = next(x for x in agents if x.cam is cam)
+        if store.active_session(cam.id):
+            raise ValueError("tiene una prueba en curso")
+        text = C.remove_camera_text(a.config, cam.id)  # valida antes de tocar nada
+        warn = ""
+        try:
+            ag.shutdown()
+            ag._drop_paused("cámara eliminada")
+            ag.set_state("experiment", None)
+            _, target = store.stable(cam.id, DEFAULT_WINDOW)
+            if target and ag.params and ag.mode() in ("commissioning", "supervised"):
+                ag.restore(target, "camara-eliminada")
+        except Exception as e:
+            warn = f" No se pudo dejar la cámara en su configuración inicial ({e})."
+            log(f"[{cam.id}] al eliminar: {e}")
+        ag.stream.stop()
+        agents.remove(ag)
+        cams.remove(cam)
+        C.write_camera_text(a.config, text)
+        C.write_env(a.env, {f"{cam.env_prefix}_{k}": None for k in ("HOST", "USER", "PASS", "SCHEME")})
+        src = os.path.join(s.data_dir, cam.id)
+        arch = ""
+        if os.path.isdir(src):
+            dst_dir = os.path.join(s.data_dir, "_eliminadas")
+            os.makedirs(dst_dir, mode=0o700, exist_ok=True)
+            arch = os.path.join(dst_dir, f"{cam.id}-{time.strftime('%Y%m%d-%H%M%S')}")
+            os.rename(src, arch)
+        store.delete_camera(cam.id)
+        log(f"[{cam.id}] camara eliminada desde el panel; datos archivados en {arch or '-'}")
+        return (f"Cámara «{cam.location or cam.id}» eliminada. Sus respaldos y fotos quedaron "
+                f"archivados en la Pi ({os.path.relpath(arch, s.data_dir) if arch else 'sin datos'})." + warn)
     wake = threading.Event()
     if a.serve:
         srv = start_panel(s, env, store, cams, a.bind, a.port, agents)
@@ -216,17 +253,37 @@ def cmd_run(a):
             make_agent(cam)
             log(f"[{cam.id}] camara agregada desde el panel")
         srv.add_camera, srv.config_path = add_camera, a.config
+
+        def request_removal(cam):
+            """Desde el hilo del panel: lo ejecuta el ciclo del motor (un solo
+            hilo escribe en la camara). Espera el resultado."""
+            done, box = threading.Event(), {}
+            removals.put((cam, done, box))
+            wake.set()
+            if not done.wait(180):
+                return False, "El motor no respondió; revisar el log"
+            return box["ok"], box["text"]
+        srv.remove_camera = request_removal
         threading.Thread(target=srv.serve_forever, daemon=True).start()
     stop = {"flag": False}
     signal.signal(signal.SIGTERM, lambda *_: stop.update(flag=True))
     signal.signal(signal.SIGINT, lambda *_: stop.update(flag=True))
     log(f"motor iniciado ({len(agents)} camaras)" + (f", hasta {datetime.fromtimestamp(end):%Y-%m-%d %H:%M}" if end else ""))
     while not stop["flag"] and (end is None or time.time() < end):
-        for ag in agents:
+        for ag in list(agents):
             try:
                 ag.tick()
             except Exception as e:
                 log(f"[{ag.cam.id}] error en tick: {type(e).__name__}: {e}")
+        while not removals.empty():  # camaras eliminadas desde el panel
+            cam, done, box = removals.get()
+            try:
+                box["text"] = remove_camera(cam)
+                box["ok"] = True
+            except Exception as e:
+                box["ok"], box["text"] = False, f"No se pudo eliminar: {e}"
+                log(f"[{cam.id}] error al eliminar: {type(e).__name__}: {e}")
+            done.set()
         wake.wait(15)  # un pedido del panel lo despierta antes
         wake.clear()
     log("deteniendo: cerrando experimentos activos y restaurando configuracion estable")
@@ -366,6 +423,33 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
         if cam is None:
             return self._send(404, "camara desconocida")
         store = self.server.store
+        if path == "/api/camara/renombrar":
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                name = str(json.loads(self.rfile.read(min(n, 4096)) or b"{}").get("name") or "")
+            except ValueError:
+                return self._send(400, "Datos invalidos")
+            if not getattr(self.server, "config_path", None):
+                return self._send(409, "Solo disponible con el motor corriendo")
+            with self.server.add_lock:
+                try:
+                    text = C.rename_camera_text(self.server.config_path, cam.id, name)
+                except (C.ConfigError, OSError) as e:
+                    return self._send(400, str(e))
+                C.write_camera_text(self.server.config_path, text)
+                cam.location = " ".join(name.split())[:80]
+            log(f"[{cam.id}] nombre cambiado desde el panel")
+            return self._send(200, "ok")
+        if path == "/api/camara/eliminar":
+            if not getattr(self.server, "remove_camera", None):
+                return self._send(409, "Solo disponible con el motor corriendo")
+            if len(self.server.cams) < 2:
+                return self._send(409, "Debe quedar al menos una cámara")
+            if store.active_session(cam.id):
+                return self._send(409, "Tiene una prueba en curso: detenerla antes")
+            with self.server.add_lock:
+                ok, text = self.server.remove_camera(cam)
+            return self._send(200 if ok else 409, text)
         if path == "/api/camara/verificar":
             if store.get_state(cam.id, "verify_request"):
                 return self._send(409, "Ya hay una verificación en curso")
@@ -521,7 +605,7 @@ def start_panel(s, env, store, cams, bind, port, agents=None):
         meta = []
         for c in cams:
             ag = next((x for x in agents or [] if x.cam is c), None)
-            st = {"connected": bool(ag and ag.stream and ag.stream.connected),
+            st = {"connected": bool(ag and ag.stream and ag.stream.connected), "n_cams": len(cams),
                   "host": e.get(f"{c.env_prefix}_HOST"), "user": e.get(f"{c.env_prefix}_USER"),
                   "has_pass": bool(e.get(f"{c.env_prefix}_PASS"))}
             meta.append((c, params_meta(s, c), st))

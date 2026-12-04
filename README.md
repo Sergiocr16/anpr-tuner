@@ -76,6 +76,11 @@ mismos bloques y límites que la primera. Después de unos minutos aparece
 estaba. Recién entonces una prueba puede ajustar la imagen. Cada cámara tiene
 sus propios datos, pruebas y respaldos.
 
+Junto al nombre de cada cámara están **Cambiar nombre** y **Eliminar cámara**.
+Eliminar solo aparece si hay más de una cámara y no hay prueba en curso. Antes
+de quitarla, la cámara vuelve a su configuración inicial; sus respaldos y fotos
+quedan archivados en `data/_eliminadas/`.
+
 ### Condominios con poco tránsito
 
 Con menos de 150 vehículos al día (`low_traffic: auto`) el motor pasa a

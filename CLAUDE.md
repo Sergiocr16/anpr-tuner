@@ -137,6 +137,17 @@ probar contra la `data/` ni el `.env` reales.
 - **Verificar parámetros** (`POST /api/camara/verificar`, `state.verify_request`):
   el motor corre `discovery.verify_writes` con diario en su `tick` (bloquea el
   ciclo unos minutos) y recarga `ag.params`. No corre con una prueba en curso.
+- **Cambiar nombre** (`/api/camara/renombrar`): cambia solo `location` en
+  `cameras.yaml` (`config.rename_camera_text`). El `id` no cambia: de él dependen
+  `data/<id>/` y `.env`.
+- **Eliminar** (`/api/camara/eliminar`): no se permite con una prueba en curso
+  ni si es la única cámara. Lo ejecuta el ciclo del motor (`removals` en
+  `cmd_run`), que deja la cámara en `__default__`, para su stream, la quita de
+  `cameras.yaml` y sus credenciales de `.env`, mueve `data/<id>/` a
+  `data/_eliminadas/<id>-<fecha>/` y borra sus filas (`Store.delete_camera`,
+  conserva `changes`).
+- La tarjeta de respaldos se ve siempre. Crear y Restaurar quedan desactivados
+  (con el motivo) si hay prueba en curso o si el horario no está verificado.
 - Dos pestañas con IPs distintas **no** sirven: escriben la misma cámara.
 
 ### Modo bajo tránsito (condominios pequeños)

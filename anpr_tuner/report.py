@@ -141,6 +141,11 @@ button:disabled{opacity:.5;cursor:default}
 .note{background:var(--warn-bg);border:1px solid var(--warn-line);color:#5c3d00;border-radius:12px;padding:12px 14px;font-size:13.5px;margin-top:14px}
 .ok{color:var(--ok)}.bad{color:var(--err)}.warn{color:var(--warn)}
 .start{margin-top:18px}
+button.link{background:none;border:0;box-shadow:none;min-height:0;padding:2px 4px;margin-left:6px;color:var(--pri);font-size:13px;font-weight:600}
+button.link:hover{background:none;text-decoration:underline}
+button.link.del{color:var(--err)}
+form.rename{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}
+form.rename input{min-width:0;flex:1 1 220px}
 .camtabs{display:flex;gap:4px;overflow-x:auto;margin:0 0 14px;border-bottom:1px solid var(--line-2);scrollbar-width:thin}
 .camtabs a{display:inline-flex;align-items:center;gap:8px;white-space:nowrap;text-decoration:none;font-size:14.5px;font-weight:600;color:var(--mut);padding:12px 16px;border-bottom:3px solid transparent;margin-bottom:-1px}
 .camtabs a:hover{color:var(--ink);background:#e9eef5;border-radius:8px 8px 0 0}
@@ -206,10 +211,27 @@ DIALOG = ("<dialog id=dlg aria-labelledby=dlg-title><h3 class=dlg-title id=dlg-t
           "<button type=button class=dlg-ok></button></div></dialog>")
 
 JS = """
+function toggleRename(cam){
+  const f = document.getElementById('rn-' + cam);
+  f.hidden = !f.hidden;
+  if (!f.hidden) { f.elements.name.focus(); f.elements.name.select(); }
+}
+async function renameCamera(ev, cam){
+  ev.preventDefault();
+  const f = ev.target, msg = f.querySelector('.msg');
+  try {
+    const r = await fetch('/api/camara/renombrar?camara=' + encodeURIComponent(cam), {method:'POST',
+      headers:{'X-Requested-With':'anpr-tuner','Content-Type':'application/json'},
+      body: JSON.stringify({name: f.elements.name.value})});
+    if (r.ok) { location.reload(); return false; }
+    msg.className = 'msg bad'; msg.textContent = await r.text();
+  } catch (e) { msg.className = 'msg bad'; msg.textContent = 'Sin conexión con el panel'; }
+  return false;
+}
 async function addCamera(ev){
   ev.preventDefault();
   const f = ev.target, msg = f.querySelector('.msg'), btn = f.querySelector('button');
-  const body = {name: f.name.value.trim(), host: f.host.value.trim(), user: f.user.value.trim(),
+  const body = {name: f.elements.name.value.trim(), host: f.host.value.trim(), user: f.user.value.trim(),
                 password: f.password.value};
   btn.disabled = true; msg.className = 'msg'; msg.textContent = 'Probando la conexión con la cámara...';
   try {
@@ -267,7 +289,7 @@ function modal(o){
 }
 async function act(url, ask, okLabel){
   const cam = new URL(url, location.href).searchParams.get('camara');
-  const danger = /restaur|detener|volver|borrar/i.test(url + ' ' + (ask || ''));
+  const danger = /restaur|detener|volver|borrar|eliminar/i.test(url + ' ' + (ask || ''));
   if (ask && !(await modal({title: 'Confirmar', text: ask, ok: okLabel || 'Sí, continuar',
                             cancel: 'Cancelar', danger}))) return;
   let r, t;
@@ -427,6 +449,11 @@ def _img(cam, rel, plate):
 
 def min_samples(store, cam):
     return cam.low_traffic_min_samples if low_traffic_on(store, cam) else cam.minimum_vehicle_samples
+
+
+def jsq(v):
+    """Texto para una cadena JS '...' dentro de un atributo HTML."""
+    return esc(str(v).replace("\\", "\\\\").replace("'", "\\'"))
 
 
 def _dur(hours):
@@ -596,8 +623,25 @@ def camera_html(store, cam, params_meta, status, view):
                      "que se repiten'>Bajo tránsito" + (f" · ~{pd:.0f} carros/día" if pd is not None else "")
                      + "</span>")
     verified = sum(1 for p in params_meta.values() if p.get("write_verified"))
+    cid = esc(cam.id)
+    name = esc(cam.location or cam.id)
+    tools = (f"<button type=button class=link onclick=\"toggleRename('{cid}')\">Cambiar nombre</button>")
+    if status.get("n_cams", 1) > 1:
+        if sess:
+            tools += (" <button type=button class='link del' disabled title='Detén la prueba para "
+                      "eliminarla'>Eliminar cámara</button>")
+        else:
+            tools += (f" <button type=button class='link del' data-act onclick=\"act('/api/camara/eliminar?"
+                      f"camara={cid}','¿Eliminar la cámara «{jsq(cam.location or cam.id)}» del afinado? Antes se deja en su "
+                      f"configuración inicial. Se borran sus pruebas del panel; sus respaldos y fotos quedan "
+                      f"archivados en la Pi.','Sí, eliminar')\">Eliminar cámara</button>")
     h.append(f"<div class=card><div class=row><div><h1>Afinado de imagen ANPR</h1>"
-             f"<p class=sub>{esc(cam.location or cam.id)}</p></div><span class=spacer></span>{''.join(chips)}</div>")
+             f"<p class=sub><span id='nm-{cid}'>{name}</span> <span class=tools>{tools}</span></p>"
+             f"<form class=rename id='rn-{cid}' hidden onsubmit=\"return renameCamera(event,'{cid}')\">"
+             f"<input name=name maxlength=80 required value='{name}' aria-label='Nombre de la cámara'>"
+             f"<button type=submit>Guardar</button><button type=button class=ghost "
+             f"onclick=\"toggleRename('{cid}')\">Cancelar</button><span class=msg role=status></span></form>"
+             f"</div><span class=spacer></span>{''.join(chips)}</div>")
     # prueba
     if sess:
         el = time.time() - sess["started_ts"]
@@ -647,7 +691,7 @@ def camera_html(store, cam, params_meta, status, view):
                      f"vecino, lo relee y lo devuelve a como estaba (unos minutos).{fail}"
                      f"<div style='margin-top:10px'><button type=button data-act onclick=\"act("
                      f"'/api/camara/verificar?camara={esc(cam.id)}','¿Verificar los parámetros de "
-                     f"{esc(cam.location or cam.id)}? La imagen cambia unos segundos por parámetro y queda "
+                     f"{jsq(cam.location or cam.id)}? La imagen cambia unos segundos por parámetro y queda "
                      f"como estaba.','Verificar')\">Verificar parámetros</button></div></div>")
         else:
             h.append("<div class=note>Leyendo la configuración de la cámara (solo lectura). Si no avanza, "
@@ -682,12 +726,12 @@ def camera_html(store, cam, params_meta, status, view):
 
 
 def backups_html(store, cam, params_meta):
-    """Tarjeta de respaldos manuales: crear y restaurar."""
+    """Tarjeta de respaldos manuales: crear y restaurar. Siempre visible; los
+    botones se desactivan cuando no se pueden usar (con el motivo)."""
     import os
     from . import backups
-    if not any(p.get("role") == "scene_schedule" and p.get("write_verified")
-               for p in params_meta.values()):
-        return ""
+    ready = any(p.get("role") == "scene_schedule" and p.get("write_verified")
+                for p in params_meta.values())
     cid = esc(cam.id)
     sess = store.active_session(cam.id)
     pending = store.get_state(cam.id, "backup_request")
@@ -697,21 +741,28 @@ def backups_html(store, cam, params_meta):
          "<p class=sub>Guarda el horario de escenas, los ajustes de las 6 escenas y el video. "
          "Si aplicas mejoras y no te convencen, vuelve a un respaldo. Al crear uno, la cámara "
          "pasa unos segundos por cada escena y vuelve a la suya.</p></div><span class=spacer></span>"]
+    why = ("Primero hay que verificar los parámetros de la cámara." if not ready
+           else "Detén la prueba para crear o restaurar un respaldo: la cámara pasa por todas sus "
+                "escenas y alteraría el experimento." if sess else "")
     if pending:
         h.append("<span class='chip warn'>Pedido en curso: el motor lo ejecuta en su próximo ciclo</span>")
-    elif sess:
-        h.append("<span class=t-sub>Disponible cuando no hay una prueba en curso.</span>")
+    elif why:
+        h.append(f"<button disabled title='{esc(why)}'>Crear respaldo ahora</button>")
     else:
         h.append(f"<button data-act onclick=\"act('/api/respaldo/crear?camara={cid}',"
                  f"'¿Crear un respaldo ahora? La cámara pasa unos segundos por cada escena.')\">"
                  f"Crear respaldo ahora</button>")
     h.append("</div>")
+    if why and not pending:
+        h.append(f"<p class=t-sub style='margin:10px 0 0'>{esc(why)}</p>")
     if items:
         h.append("<div class=tbl-wrap><table class=tbl><tr><th>Fecha</th><th>Escena activa</th>"
                  "<th>Horario</th><th></th></tr>")
         for b in items:
             btn = ""
-            if not pending and not sess:
+            if not pending and why:
+                btn = f"<button class=danger disabled title='{esc(why)}'>Restaurar</button>"
+            elif not pending:
                 btn = (f"<button class=danger data-act onclick=\"act('/api/respaldo/restaurar?camara={cid}"
                        f"&id={esc(b['id'])}','¿Volver la cámara a este respaldo? Pasa a ser la "
                        f"configuración inicial.')\">Restaurar</button>")

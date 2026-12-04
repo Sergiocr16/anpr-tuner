@@ -242,19 +242,20 @@ def read_env(path):
 
 
 def write_env(path, updates):
-    """Actualiza/agrega claves en .env preservando el resto. Escritura atomica,
-    permisos 600."""
+    """Actualiza/agrega claves en .env preservando el resto (valor None = quitar).
+    Escritura atomica, permisos 600."""
     lines = open(path).read().splitlines() if os.path.exists(path) else []
     seen = set()
     out = []
     for line in lines:
         k = line.split("=", 1)[0].strip() if "=" in line and not line.lstrip().startswith("#") else None
         if k in updates:
-            out.append(f"{k}={updates[k]}")
+            if updates[k] is not None:  # None = quitar la clave
+                out.append(f"{k}={updates[k]}")
             seen.add(k)
         else:
             out.append(line)
-    out += [f"{k}={v}" for k, v in updates.items() if k not in seen]
+    out += [f"{k}={v}" for k, v in updates.items() if k not in seen and v is not None]
     tmp = path + ".tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
@@ -336,3 +337,70 @@ def load_text(text, path):
         return load(f.name)
     finally:
         os.remove(f.name)
+
+
+def _camera_span(lines, cid):
+    """(inicio, fin) de las lineas del bloque de una camara en cameras.yaml,
+    con el comentario '# agregada desde el panel' que la precede."""
+    pat = re.compile(r"^(\s*)-\s+id:\s*['\"]?" + re.escape(cid) + r"['\"]?\s*(#.*)?$")
+    for i, ln in enumerate(lines):
+        m = pat.match(ln)
+        if not m:
+            continue
+        ind = len(m.group(1))
+        end = len(lines)
+        for j in range(i + 1, len(lines)):
+            t = lines[j]
+            if t.strip() and len(t) - len(t.lstrip()) <= ind:
+                end = j
+                break
+        while end > i + 1 and not lines[end - 1].strip():
+            end -= 1
+        start = i
+        if i > 0 and lines[i - 1].strip() == "# agregada desde el panel":
+            start = i - 1
+        return start, end, ind
+    raise ConfigError(f"no se encontró la cámara {cid} en cameras.yaml")
+
+
+def rename_camera_text(path, cid, name):
+    """cameras.yaml con otro nombre visible (location) para una camara. El id
+    no cambia: de el dependen sus datos y credenciales."""
+    import json
+    name = " ".join(str(name).split())[:80]
+    if not name:
+        raise ConfigError("El nombre no puede quedar vacío")
+    with open(path) as f:
+        lines = f.read().splitlines()
+    start, end, ind = _camera_span(lines, cid)
+    val = json.dumps(name, ensure_ascii=False)  # cadena YAML entre comillas dobles
+    loc = re.compile(r"^\s{%d}location:" % (ind + 2))
+    for j in range(start, end):
+        if loc.match(lines[j]):
+            lines[j] = " " * (ind + 2) + "location: " + val
+            break
+    else:
+        idl = next(j for j in range(start, end) if re.match(r"^\s*-\s+id:", lines[j]))
+        lines.insert(idl + 1, " " * (ind + 2) + "location: " + val)
+    text = "\n".join(lines) + "\n"
+    cam = next(c for c in load_text(text, path).cameras if c.id == cid)
+    if cam.location != name:
+        raise ConfigError("no se pudo cambiar el nombre")
+    return text
+
+
+def remove_camera_text(path, cid):
+    """cameras.yaml sin una camara (debe quedar al menos una)."""
+    if len(load(path).cameras) < 2:
+        raise ConfigError("Debe quedar al menos una cámara")
+    with open(path) as f:
+        lines = f.read().splitlines()
+    start, end, _ = _camera_span(lines, cid)
+    del lines[start:end]
+    while start < len(lines) and start > 0 and not lines[start].strip() and not lines[start - 1].strip():
+        del lines[start]
+    text = "\n".join(lines).rstrip("\n") + "\n"
+    ids = [c.id for c in load_text(text, path).cameras]
+    if cid in ids or not ids:
+        raise ConfigError("Debe quedar al menos una cámara")
+    return text

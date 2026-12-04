@@ -206,6 +206,13 @@ class Store:
                     self.x("delete from stable where camera=? and window=?", cam, win)
         return dict(sess), crops, n_ev, n_ex
 
+    def delete_camera(self, cam):
+        """Borra los datos de una camara eliminada del panel. El registro de
+        cambios hechos en la camara (changes) se conserva como auditoria."""
+        with self.lock:
+            for t in ("events", "experiments", "sessions", "stable", "state", "best_reads", "configs"):
+                self.x(f"delete from {t} where camera=?", cam)
+
     def sessions(self, cam):
         return [dict(r) for r in self.q("select * from sessions where camera=? order by id", cam)]
 

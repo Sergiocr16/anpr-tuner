@@ -570,6 +570,40 @@ cameras:
         finally:
             srv.shutdown()
 
+    def test_rename_and_remove_camera_text(self):
+        cfg = os.path.join(self.tmp, "c.yaml")
+        t = C.add_camera_text(cfg, "salida", "Salida")
+        with open(cfg, "w") as f:
+            f.write(t)
+        t = C.rename_camera_text(cfg, "salida", "Salida «norte»: O'Neil")
+        with open(cfg, "w") as f:
+            f.write(t)
+        self.assertEqual([(c.id, c.location) for c in C.load(cfg).cameras],
+                         [("cam1", ""), ("salida", "Salida «norte»: O'Neil")])
+        t = C.rename_camera_text(cfg, "cam1", "Entrada")  # sin location: se agrega
+        with open(cfg, "w") as f:
+            f.write(t)
+        self.assertEqual(C.load(cfg).cameras[0].location, "Entrada")
+        with self.assertRaises(C.ConfigError):
+            C.rename_camera_text(cfg, "cam1", "   ")
+        t = C.remove_camera_text(cfg, "salida")
+        with open(cfg, "w") as f:
+            f.write(t)
+        self.assertEqual([c.id for c in C.load(cfg).cameras], ["cam1"])
+        self.assertNotIn("agregada desde el panel", open(cfg).read())
+        with self.assertRaises(C.ConfigError):
+            C.remove_camera_text(cfg, "cam1")  # debe quedar al menos una
+        envp = os.path.join(self.tmp, "e.env")
+        C.write_env(envp, {"A_HOST": "1", "B_HOST": "2"})
+        C.write_env(envp, {"A_HOST": None})
+        self.assertEqual(open(envp).read(), "B_HOST=2\n")
+
+    def test_backup_card_always_visible(self):
+        from anpr_tuner import report
+        html = report.backups_html(self.store, self.cam, self.params)
+        self.assertIn("Respaldos de la cámara", html)  # sin verificar el horario: visible
+        self.assertIn("<button disabled", html)  # sin verificar o con prueba en curso
+
     def test_verify_from_panel(self):
         vp = os.path.join(self.s.data_dir, "cam1", "verified_params.json")
         params = json.load(open(vp))
