@@ -728,8 +728,13 @@ class Agent:
             self._park(exp)
             exp = None
         st_hash, st_params = self.store.stable(self.cam.id, win.name)
-        if st_hash is None:
+        if st_hash is None or not st_params:
+            # el bloque parte de la config inicial; si aun no esta guardada (prueba
+            # iniciada justo al conectar la camara) se espera al proximo ciclo en
+            # vez de guardar una estable vacia
             _, st_params = self.store.stable(self.cam.id, DEFAULT_WINDOW)
+            if not st_params:
+                return
             self.store.set_stable(self.cam.id, win.name, config_hash(st_params), st_params)
             st_hash = config_hash(st_params)
         if exp:
