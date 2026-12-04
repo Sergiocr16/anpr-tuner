@@ -193,12 +193,16 @@ CLAUDE.md                reglas y arquitectura para sesiones de Claude Code
 
 ## Estado
 
-Probado en Raspberry Pi 4 (Debian 13) con pruebas automáticas y datos
-simulados. Falta validar contra la cámara real (iDS-2CD7A46G0/P-IZHSY):
+Probado en Raspberry Pi 4 (Debian 13) y contra la cámara real
+iDS-2CD7A46G0/P-IZHSY (firmware V5.8.61). Se verificaron 16 parámetros:
+horario de escenas, escena, día/noche, exposición, iris, WDR, nitidez,
+ganancia, obturador, brillo, contraste, HLC, luz suplementaria, calidad y fps.
 
-- el formato de los eventos del firmware;
-- las rutas de zoom y enfoque;
-- la verificación de escritura, que hoy es manual: hasta correrla, una prueba
-  solo mide.
+Esta cámara cambia de escena por horario y, mientras ese horario está activo,
+no acepta cambios de imagen. El motor lo desactiva para ajustar, guarda los
+valores de la escena activa y, al volver a la configuración inicial, los
+devuelve y lo reactiva tal como estaba.
 
-Las regiones de captura y la dirección del carril todavía no se ajustan.
+Falta validar el formato de los eventos del firmware. Zoom, enfoque,
+resolución y bitrate no se ajustan todavía, ni las regiones de captura y la
+dirección del carril.

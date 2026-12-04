@@ -28,6 +28,12 @@ PROBES = [
      "/ISAPI/Image/channels/1/focusConfiguration/capabilities"),
     ("lensInitialization", "/ISAPI/Image/channels/1/lensInitialization", None),
     ("imageSwitch", "/ISAPI/Image/channels/1/ISPMode", None),
+    # horario de escenas: mientras esta activo, la camara rechaza cambios de
+    # imagen (403 invalidDisplayParameterSwitch, visto en firmware V5.8.61)
+    ("displayParamSwitch", "/ISAPI/Image/channels/1/DisplayParamSwitch",
+     "/ISAPI/Image/channels/1/DisplayParamSwitch/capabilities"),
+    ("mountingScenario", "/ISAPI/Image/channels/1/mountingScenario",
+     "/ISAPI/Image/channels/1/mountingScenario/capabilities"),
     ("streaming101", "/ISAPI/Streaming/channels/101",
      "/ISAPI/Streaming/channels/101/capabilities"),
     ("ptzCapabilities", "/ISAPI/PTZCtrl/channels/1/capabilities", None),
@@ -61,6 +67,14 @@ ROLE_BY_TAG = {
     "constantBitRate": "bitrate", "fixedQuality": "quality",
     "zoom": "zoom", "focus": "focus", "Zoom": "zoom", "Focus": "focus",
 }
+# Rol por clave completa cuando la etiqueta sola es ambigua ("mode").
+ROLE_BY_KEY = {
+    "displayParamSwitch:mode": "scene_schedule",  # disable | month
+    "mountingScenario:mode": "scene",             # escena activa (normal, frontlight...)
+}
+# Roles de control: el motor los maneja, nunca experimenta con ellos.
+CONTROL_ROLES = ("scene_schedule", "scene")
+
 # Hojas que no son parametros de imagen (identificadores, nombres, regiones).
 SKIP_TAGS = {"id", "channelName", "enabled_unused", "positionX", "positionY",
              "RegionCoordinatesList", "Region", "RegionCoordinates", "x", "y"}
@@ -115,10 +129,9 @@ def derive_params(name, path, doc_xml, caps_xml):
                 continue
         else:
             continue
-        role = ROLE_BY_TAG.get(sel[-1])
         # el mismo tag puede repetirse en secciones distintas (p.ej. Day/Night)
         key = f"{name}:{'/'.join(sel)}"
-        p["role"] = role
+        p["role"] = ROLE_BY_KEY.get(key) or ROLE_BY_TAG.get(sel[-1])
         out[key] = p
     return out
 
@@ -190,36 +203,70 @@ def neighbor(p, current):
     return str(int(n)) if float(n).is_integer() else str(n)
 
 
+def is_image(p):
+    return p["path"].startswith("/ISAPI/Image/")
+
+
+def schedule_key(params):
+    return next((k for k, p in params.items() if p.get("role") == "scene_schedule"), None)
+
+
 def verify_writes(client, params, keys, log):
     """Para cada parametro: cambia a un valor vecino, relee, restaura, relee.
     Marca write_verified solo si ambas relecturas coinciden. Siempre intenta
-    restaurar el valor original aunque falle la prueba."""
-    for k in keys:
-        p = params[k]
-        client.writable_paths.add(p["path"])
-        try:
-            orig = client.read_value(p["path"], p["selector"])
-            nv = neighbor(p, orig)
-            if nv is None:
-                p["write_verified"] = False
-                p["verify_note"] = "sin valor vecino valido"
-                continue
-            try:
-                _, got = client.write_value(p["path"], p["selector"], nv)
-            finally:
-                _, back = client.write_value(p["path"], p["selector"], orig)
-            ok = (got == nv and back == orig)
-            p["write_verified"] = ok
-            p["verify_note"] = f"{orig}->{nv} leyo {got}; restaurado leyo {back}"
-            log(f"verificacion {k}: {'OK' if ok else 'FALLO'} ({p['verify_note']})")
-        except isapi.WriteForbidden as e:
-            p["write_verified"] = False
-            p["verify_note"] = str(e)
-        except isapi.IsapiError as e:
-            p["write_verified"] = False
-            p["verify_note"] = str(e)[:200]
-            log(f"verificacion {k}: error {e}")
-            if isinstance(e, isapi.AuthLockout):
-                raise
-        time.sleep(1)
+    restaurar el valor original aunque falle la prueba.
+
+    Si la camara tiene activo el horario de escenas, se verifica primero ese
+    interruptor, se desactiva para probar los parametros de imagen y al final
+    se deja como estaba."""
+    sk = schedule_key(params)
+    keys = sorted(keys, key=lambda k: k != sk)
+    sched_orig = None
+    try:
+        for k in keys:
+            if sk and k != sk and is_image(params[k]) and sched_orig is None:
+                sp = params[sk]
+                client.writable_paths.add(sp["path"])
+                sched_orig = client.read_value(sp["path"], sp["selector"])
+                if sched_orig != "disable":
+                    client.write_value(sp["path"], sp["selector"], "disable")
+                    log(f"horario de escenas desactivado para verificar ({sched_orig} -> disable)")
+            _verify_one(client, params, k, log)
+    finally:
+        if sched_orig not in (None, "disable"):
+            sp = params[sk]
+            _, back = client.write_value(sp["path"], sp["selector"], sched_orig)
+            log(f"horario de escenas restaurado: {back}")
+            if back != sched_orig:
+                raise isapi.IsapiError(f"horario de escenas quedo en {back}, se esperaba {sched_orig}")
     return params
+
+
+def _verify_one(client, params, k, log):
+    p = params[k]
+    client.writable_paths.add(p["path"])
+    try:
+        orig = client.read_value(p["path"], p["selector"])
+        nv = neighbor(p, orig)
+        if nv is None:
+            p["write_verified"] = False
+            p["verify_note"] = "sin valor vecino valido"
+            return
+        try:
+            _, got = client.write_value(p["path"], p["selector"], nv)
+        finally:
+            _, back = client.write_value(p["path"], p["selector"], orig)
+        ok = (got == nv and back == orig)
+        p["write_verified"] = ok
+        p["verify_note"] = f"{orig}->{nv} leyo {got}; restaurado leyo {back}"
+        log(f"verificacion {k}: {'OK' if ok else 'FALLO'} ({p['verify_note']})")
+    except isapi.WriteForbidden as e:
+        p["write_verified"] = False
+        p["verify_note"] = str(e)
+    except isapi.IsapiError as e:
+        p["write_verified"] = False
+        p["verify_note"] = str(e)[:200]
+        log(f"verificacion {k}: error {e}")
+        if isinstance(e, isapi.AuthLockout):
+            raise
+    time.sleep(1)

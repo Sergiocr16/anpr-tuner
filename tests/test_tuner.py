@@ -337,5 +337,153 @@ cameras:
             srv.shutdown()
 
 
+SW_PATH = "/ISAPI/Image/channels/1/DisplayParamSwitch"
+SC_PATH = "/ISAPI/Image/channels/1/mountingScenario"
+IM_PATH = "/ISAPI/Image/channels/1"
+SW_CAPS = b"""<DisplayParamSwitch xmlns="http://www.hikvision.com/ver20/XMLSchema">
+<mode opt="disable,month">disable</mode><Month><PeriodList><Period><id>1</id></Period>
+<Period><id>2</id></Period></PeriodList></Month></DisplayParamSwitch>"""
+SC_CAPS = b"""<MountingScenario xmlns="http://www.hikvision.com/ver20/XMLSchema">
+<mode opt="normal,backlight,frontlight,lowIllumination">normal</mode></MountingScenario>"""
+
+
+class FakeSceneCamera:
+    """Simula el firmware V5.8.61: cada escena guarda su propia imagen; con el
+    horario activo la camara elige la escena por hora y rechaza PUT de imagen."""
+    def __init__(self):
+        self.schedule = "month"
+        self.hour_scene = "frontlight"   # escena que el horario elige "ahora"
+        self.fixed_scene = "frontlight"  # escena con el horario desactivado
+        self.images = {"frontlight": IMAGE_XML,
+                       "normal": IMAGE_XML.replace(b"<GainLevel>50", b"<GainLevel>30")}
+        self.writable_paths = set()
+        self.puts = []
+
+    def scene(self):
+        return self.hour_scene if self.schedule != "disable" else self.fixed_scene
+
+    def _doc(self, path):
+        if path == IM_PATH:
+            return self.images[self.scene()]
+        if path == SW_PATH:
+            return (b'<DisplayParamSwitch xmlns="http://www.hikvision.com/ver20/XMLSchema">'
+                    b"<mode>" + self.schedule.encode() + b"</mode><Month><PeriodList>"
+                    b"<Period><id>1</id></Period><Period><id>2</id></Period>"
+                    b"</PeriodList></Month></DisplayParamSwitch>")
+        if path == SC_PATH:
+            return (b'<MountingScenario xmlns="http://www.hikvision.com/ver20/XMLSchema"><mode>'
+                    + self.scene().encode() + b"</mode></MountingScenario>")
+        return None
+
+    def get(self, path, **kw):
+        r = type("R", (), {})()
+        r.content = self._doc(path) or b""
+        r.status_code = 200 if r.content else 404
+        return r
+
+    def get_doc(self, path):
+        return isapi.parse_xml(self._doc(path))
+
+    def read_value(self, path, selector):
+        el = isapi.find(self.get_doc(path)[0], selector)
+        return None if el is None else el.text
+
+    def write_value(self, path, selector, value):
+        isapi.Client.check_writable(self, path)
+        before = self.read_value(path, selector)
+        self.puts.append((path, selector[-1], value))
+        if path == SW_PATH:
+            if value == "disable" and self.schedule != "disable":
+                self.fixed_scene = self.hour_scene
+            self.schedule = value
+        elif self.schedule != "disable":
+            raise isapi.IsapiError(f"PUT {path} -> 403: Invalid Operation invalidDisplayParameterSwitch")
+        elif path == SC_PATH:
+            self.fixed_scene = value
+        else:
+            root, ns = self.get_doc(path)
+            isapi.find(root, selector).text = str(value)
+            self.images[self.scene()] = isapi.to_bytes(root, ns)
+        return before, self.read_value(path, selector)
+
+
+def scene_params():
+    cam = FakeSceneCamera()
+    p = discovery.derive_params("image", IM_PATH, IMAGE_XML, IMAGE_CAPS)
+    p.update(discovery.derive_params("displayParamSwitch", SW_PATH, cam._doc(SW_PATH), SW_CAPS))
+    p.update(discovery.derive_params("mountingScenario", SC_PATH, cam._doc(SC_PATH), SC_CAPS))
+    return p
+
+
+class TestSceneSchedule(unittest.TestCase):
+    def test_roles(self):
+        p = scene_params()
+        self.assertEqual(p["displayParamSwitch:mode"]["role"], "scene_schedule")
+        self.assertEqual(p["mountingScenario:mode"]["role"], "scene")
+
+    def test_verify_writes_disables_and_restores(self):
+        cam, p = FakeSceneCamera(), scene_params()
+        keys = [k for k, v in p.items() if v.get("role")]
+        discovery.time.sleep, real = (lambda s: None), discovery.time.sleep
+        try:
+            discovery.verify_writes(cam, p, keys, lambda m: None)
+        finally:
+            discovery.time.sleep = real
+        self.assertTrue(all(p[k]["write_verified"] for k in keys), {k: p[k].get("verify_note") for k in keys})
+        self.assertEqual(cam.schedule, "month")
+        self.assertEqual(cam.images["frontlight"], IMAGE_XML)
+
+
+class TestEngineScenes(TestEngine):
+    """Mismo motor, camara con horario de escenas activo."""
+    def setUp(self):
+        super().setUp()
+        params = scene_params()
+        for v in params.values():
+            v["write_verified"] = True
+        with open(os.path.join(self.s.data_dir, "cam1", "verified_params.json"), "w") as f:
+            json.dump(params, f)
+        self.params = params
+        self.fake = FakeSceneCamera()
+        self.orig_images = dict(self.fake.images)
+        self.ag = Agent(self.s, self.cam, self.store, self.fake, lambda m: None)
+
+    def test_schedule_values_camera_managed(self):
+        cur = self.ag.read_current(force=True)
+        self.assertEqual(cur["displayParamSwitch:mode"], "month")
+        self.assertIsNone(cur["image:Gain/GainLevel"])
+        h = self.ag.current_hash
+        self.fake.hour_scene = "normal"  # la camara cambia de escena sola
+        self.ag.read_current(force=True)
+        self.assertEqual(self.ag.current_hash, h)
+
+    def test_experiment_disables_then_revert_reenables(self):
+        exp = self.start_experiment()
+        self.assertEqual(self.fake.schedule, "disable")
+        self.assertIsNotNone(self.ag.state("scene_pin"))
+        self.fake.hour_scene = "normal"  # pasa la hora: no debe afectar la escena fijada
+        self.feed(12, lambda i: False)
+        self.ag.tick()
+        self.assertEqual(self.store.one("select status from experiments where id=?", exp["id"])["status"],
+                         "reverted")
+        self.assertEqual(self.fake.schedule, "month")
+        self.assertIsNone(self.ag.state("scene_pin"))
+        self.assertEqual(self.fake.images, self.orig_images)
+
+    def test_session_expiry_restores_initial(self):
+        self.start_experiment()
+        self.store.x("update sessions set ends_ts=? where id=?", time.time() - 1, self.sid)
+        self.ag.tick()
+        self.assertEqual(self.fake.schedule, "month")
+        self.assertEqual(self.fake.images, self.orig_images)
+
+    def test_revert_when_worse(self):
+        pass  # cubierto por test_experiment_disables_then_revert_reenables
+
+    def test_never_experiments_with_control(self):
+        exp = self.start_experiment()
+        self.assertNotIn(self.params[exp["key"]]["role"], discovery.CONTROL_ROLES)
+
+
 if __name__ == "__main__":
     unittest.main()

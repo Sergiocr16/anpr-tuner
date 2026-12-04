@@ -13,6 +13,13 @@ Reglas:
 - Fuera de las ventanas se vuelve a la configuracion estable "__default__"
   (la inicial, hasta que una persona finalice la puesta en marcha).
 - Errores de comunicacion al escribir => suspender y restaurar.
+- Horario de escenas de la camara (DisplayParamSwitch): mientras esta activo,
+  la camara elige la escena por hora y rechaza cambios de imagen. En ese
+  estado los parametros de imagen los gobierna la camara: se leen como None y
+  no se comparan ni restauran. Para ajustar, el motor guarda los valores de la
+  escena activa ("scene_pin"), desactiva el horario y cambia. Al volver a una
+  config con horario activo devuelve esos valores y lo reactiva, asi nunca
+  escribe valores de una escena en otra.
 """
 import json
 import math
@@ -21,7 +28,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 
-from . import isapi, quality
+from . import discovery, isapi, quality
 from .store import config_hash
 
 DEFAULT_WINDOW = "__default__"
@@ -63,6 +70,7 @@ class Agent:
         for p in self.params.values():
             client.writable_paths.add(p["path"])
         self.current = {}
+        self.actual = {}  # valores leidos tal cual (sin normalizar por el horario)
         self.current_hash = None
         self.last_read = 0
         self.last_snapshot = 0
@@ -105,10 +113,56 @@ class Agent:
                 cache[p["path"]] = self.client.get_doc(p["path"])[0]
             el = isapi.find(cache[p["path"]], p["selector"])
             cur[k] = None if el is None else (el.text or "").strip()
+        self.actual = dict(cur)
+        if self._schedule_on(cur):
+            for k in cur:
+                if self._camera_managed(k):
+                    cur[k] = None
         self.current = cur
         self.current_hash = self.store.save_config(self.cam.id, cur)
         self.last_read = time.time()
         return cur
+
+    # ------------------------------------------------- horario de escenas
+    def _sched_key(self):
+        return discovery.schedule_key(self.params)
+
+    def _schedule_on(self, cfg):
+        sk = self._sched_key()
+        return bool(sk) and cfg.get(sk) not in (None, "disable")
+
+    def _camera_managed(self, key):
+        """Parametro que la camara cambia sola mientras su horario esta activo."""
+        sk = self._sched_key()
+        return bool(sk) and key != sk and discovery.is_image(self.params[key])
+
+    def _disable_schedule(self, actor, exp_id=None):
+        """Guarda los valores de la escena activa y desactiva el horario."""
+        sk = self._sched_key()
+        self.read_current(force=True)
+        pin = {k: v for k, v in self.actual.items() if self._camera_managed(k)}
+        self.set_state("scene_pin", {"at": time.time(), "schedule": self.actual.get(sk),
+                                     "values": pin})
+        scene = next((v for k, v in pin.items() if self.params[k].get("role") == "scene"), "?")
+        self.log(f"horario de escenas desactivado para ajustar (escena {scene}, "
+                 f"{len(pin)} valores guardados)")
+        self.apply(sk, "disable", actor, exp_id)
+
+    def _restore_pin(self, actor):
+        """Devuelve la escena guardada a sus valores antes de reactivar el horario."""
+        pin = self.state("scene_pin")
+        if not pin:
+            self.log("aviso: se reactiva el horario de escenas sin valores guardados")
+            return 0
+        self.read_current(force=True)
+        vals = sorted(pin["values"].items(),
+                      key=lambda kv: self.params.get(kv[0], {}).get("role") != "scene")
+        n = 0
+        for k, v in vals:
+            if k in self.params and v is not None and self.actual.get(k) != v:
+                self.apply(k, v, actor)
+                n += 1
+        return n
 
     def save_snapshot(self, tag):
         try:
@@ -187,6 +241,11 @@ class Agent:
     # ---------------------------------------------------------- escritura
     def apply(self, key, value, actor, exp_id=None):
         p = self.params[key]
+        sk = self._sched_key()
+        if self._camera_managed(key):
+            sp = self.params[sk]
+            if self.client.read_value(sp["path"], sp["selector"]) != "disable":
+                self._disable_schedule(actor, exp_id)
         # respaldo del documento completo antes de cada cambio
         try:
             r = self.client.get(p["path"])
@@ -212,15 +271,30 @@ class Agent:
         return before
 
     def restore(self, target, actor):
-        """Lleva la camara a la configuracion target (dict key->valor)."""
+        """Lleva la camara a la configuracion target (dict key->valor).
+        Orden: escena, resto de parametros y al final el horario de escenas."""
         cur = self.read_current(force=True)
+        sk = self._sched_key()
+        want_on = self._schedule_on(target)
         diffs = [(k, v) for k, v in target.items()
-                 if k in self.params and v is not None and cur.get(k) != v]
+                 if k in self.params and k != sk and v is not None and cur.get(k) != v
+                 and not (want_on and self._camera_managed(k))]
+        diffs.sort(key=lambda kv: self.params[kv[0]].get("role") != "scene")
         for k, v in diffs:
             self.apply(k, v, actor)
+        n = len(diffs)
+        if sk and target.get(sk) is not None and self.actual.get(sk) != target[sk]:
+            if want_on:
+                n += self._restore_pin(actor)
+                self.apply(sk, target[sk], actor)
+                self.set_state("scene_pin", None)
+                self.log(f"horario de escenas reactivado ({target[sk]})")
+            else:
+                self._disable_schedule(actor)
+            n += 1
         if any(self.params[k].get("role") == "zoom" for k, _ in diffs):
             time.sleep(self._stab("zoom"))
-        return len(diffs)
+        return n
 
     def suspend(self, reason):
         self.log(f"SUSPENDIDO: {reason}")
@@ -253,11 +327,13 @@ class Agent:
 
     def _allowed(self, key):
         p = self.params[key]
+        if p.get("role") in discovery.CONTROL_ROLES:
+            return False  # el horario y la escena los maneja el motor, no se experimenta
         return self.cam.may_change(key) or (p.get("role") and self.cam.may_change(p["role"]))
 
     def next_value(self, key, direction):
         p, lim = self._limits(key)
-        cur = self.current.get(key)
+        cur = self.actual.get(key)
         if p["type"] == "enum":
             opts = p["options"]
             nums = [num(o) for o in opts]
@@ -321,7 +397,7 @@ class Agent:
                     if val is None or (key, val) in tried:
                         continue
                     hyp = (f"{prob} en {share:.0%} de las ultimas {len(rows)} capturas "
-                           f"({light}); probar {role} {self.current.get(key)} -> {val}")
+                           f"({light}); probar {role} {self.actual.get(key)} -> {val}")
                     return key, val, hyp
         return None
 
@@ -443,7 +519,7 @@ class Agent:
     def _start(self, win, light, key, val, hyp, base, today):
         role = self.params[key].get("role") or key
         snap = self.save_snapshot(f"antes-{role}")
-        old = self.current.get(key)
+        old = self.actual.get(key)
         exp_id = self.store.x(
             "insert into experiments (camera, window, slot, lighting, param, role, old_value,"
             " new_value, hypothesis, base_hash, started_ts, status, day, result, session_id)"

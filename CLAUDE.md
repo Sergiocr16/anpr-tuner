@@ -118,12 +118,42 @@ python3 -m unittest discover -s tests      # sin red; incluye endpoints HTTP del
 Los tests sandboxean `data/` y `.env` en directorios temporales. **Nunca**
 probar contra la `data/` ni el `.env` reales.
 
-## Pendiente de verificar contra la cámara real
+### Horario de escenas de la cámara
+
+Con `DisplayParamSwitch` en `month`, la cámara elige la escena por hora
+(`mountingScenario`: normal, frontlight…) y **rechaza todo cambio de imagen**
+con `403 invalidDisplayParameterSwitch` (firmware V5.8.61). Cada escena guarda
+su propio juego de ajustes. Reglas en `engine.py`:
+
+- Con el horario activo, los parámetros de imagen los gobierna la cámara: se
+  leen como `None`, no se comparan ni se restauran.
+- Para ajustar, el motor guarda los valores de la escena activa
+  (`state.scene_pin`), desactiva el horario y cambia.
+- Para volver a una config con horario activo (p. ej. `__default__`), primero
+  devuelve los valores del pin y después reactiva el horario. Así nunca se
+  escriben valores de una escena en otra.
+- `scene_schedule` y `scene` son roles de control: nunca son experimentos.
+- `verify-writes` desactiva el horario para probar y lo deja como estaba.
+
+## Estado contra la cámara real (iDS-2CD7A46G0/P-IZHSY, V5.8.61)
+
+- Verificados (2026-12-04): horario y escena, día/noche y su sensibilidad,
+  modo de exposición, iris, WDR, nitidez, ganancia, obturador, brillo,
+  contraste, HLC, modo de luz suplementaria, calidad y fps.
+- No verificados: resolución (`500 deviceError`: el PUT cambia solo el ancho) y
+  bitrate (no se aplica; probablemente el stream está en VBR).
+- La exportación `configurationData` responde 400: el respaldo son los XML
+  del descubrimiento.
+
+## Pendiente
 
 - Formato de `alertStream` en este firmware: revisar `data/<cam>/raw_events/`
   con los primeros eventos.
-- Zoom y enfoque motorizados: se sondean `PTZCtrl/.../zoomFocus` e
-  `Image/.../focusConfiguration`. Confirmar cuál responde.
-- `verify-writes` todavía es manual: hasta correrlo, una prueba solo mide.
+- Zoom y enfoque: `PTZCtrl/.../zoomFocus` responde 403 y
+  `focusConfiguration` no tiene capacidades. Hoy no se ajustan.
+- Producción con el horario de la cámara: llevar la mejor config de cada
+  bloque a escenas y reactivar el horario con esas escenas por hora (hasta
+  4 franjas por período y 6 escenas). Hoy `finalize` aplica el horario desde
+  el motor.
 - Región de captura, dirección del carril y tamaño de placa (polígonos): no
   implementado. El motor solo ajusta parámetros escalares.

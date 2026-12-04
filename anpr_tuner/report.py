@@ -35,7 +35,16 @@ ROLE_LABEL = {
     "ir_brightness": "Luz IR", "supplement_light_mode": "Modo de luz suplementaria",
     "resolution_width": "Resolución", "fps": "Cuadros por segundo",
     "bitrate": "Tasa de bits", "quality": "Calidad de video",
+    "scene_schedule": "Horario de escenas", "scene": "Escena",
 }
+SCHEDULE_LABEL = {"disable": "desactivado", "month": "activo (por mes)"}
+
+
+def _cfg_val(v, role=None):
+    # None = lo gobierna el horario de escenas de la camara
+    if v is None:
+        return "según escena"
+    return SCHEDULE_LABEL.get(v, v) if role == "scene_schedule" else v
 
 CSS = """
 :root{--bg:#f1f4f8;--card:#fff;--line:#e3e8f0;--line-2:#ccd5e2;--ink:#0d2440;--txt:#222e40;
@@ -243,7 +252,8 @@ def block_data(store, cam, block, view, params_meta):
         role = (params_meta.get(k) or {}).get("role")
         if not role:
             continue
-        rows.append({"label": ROLE_LABEL.get(role, role), "a": init_cfg.get(k), "b": best_cfg.get(k)})
+        rows.append({"label": ROLE_LABEL.get(role, role), "a": _cfg_val(init_cfg.get(k), role),
+                     "b": _cfg_val(best_cfg.get(k), role)})
     rows.sort(key=lambda r: (r["a"] == r["b"], r["label"]))
     return {"n_events": n_events, "init": init, "best": best, "steps": steps,
             "dropped": dropped, "cfg": rows, "changed": sum(r["a"] != r["b"] for r in rows)}
