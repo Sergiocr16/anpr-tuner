@@ -348,6 +348,29 @@ cameras:
         self.ag.on_event(dict(base, vehicle_rect={"X": "512", "Y": "58", "width": "240", "height": "325"}))
         self.assertEqual(self.store.one("select ignored from events")["ignored"], "otro carril")
 
+    def test_shutter_cap_and_directions(self):
+        from anpr_tuner import engine
+        self.ag.read_current(force=True)
+        key = "image:Shutter/ShutterLevel"   # actual 1/100
+        self.assertEqual(self.ag.next_value(key, -1), "1/250")
+        self.cam.limits["exposure_time"] = C.Limit(0.00001, 0.004, 1)
+        self.assertIsNone(self.ag.next_value(key, +1))  # 1/50 pasa el tope de 1/250
+        self.assertEqual(self.ag.next_value(key, -1), "1/250")
+        # fantasmas: WDR y HLC hacia apagado; quemada: ganancia abajo primero
+        self.assertIn(("wdr", -1), engine.MOVES["C_motion_blur"])
+        self.assertIn(("hlc", -1), engine.MOVES["C_motion_blur"])
+        self.assertEqual(engine.MOVES["A_sobreexposicion"][0], ("gain", -1))
+        self.assertNotIn(("wdr_level", +1), engine.MOVES["_sin_lectura"])
+
+    def test_wdr_enum_order(self):
+        self.ag.params["w"] = {"type": "enum", "role": "wdr", "options": ["close", "open", "auto"],
+                               "path": "/ISAPI/Image/channels/1", "selector": ["WDR", "mode"]}
+        self.ag.actual["w"] = "close"
+        self.assertEqual(self.ag.next_value("w", +1), "auto")
+        self.assertIsNone(self.ag.next_value("w", -1))
+        self.ag.actual["w"] = "open"
+        self.assertEqual(self.ag.next_value("w", -1), "auto")
+
     def test_no_session_no_experiment(self):
         self.store.end_session("cam1", "stopped")
         self.ag.tick()

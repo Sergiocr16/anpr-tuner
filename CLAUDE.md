@@ -164,8 +164,23 @@ su propio juego de ajustes. Reglas en `engine.py`:
 - Verificados (2026-12-04): horario y escena, día/noche y su sensibilidad,
   modo de exposición, iris, WDR, nitidez, ganancia, obturador, brillo,
   contraste, HLC, modo de luz suplementaria, calidad y fps.
-- No verificados: resolución (`500 deviceError`: el PUT cambia solo el ancho) y
-  bitrate (no se aplica; probablemente el stream está en VBR).
+- Verificados además (2026-12-03): supresión de sobreexposición, HLC
+  encendido/apagado, modo y niveles de reducción de ruido (espacial y
+  temporal) y luz IR. La luz IR y el modo de ruido se verifican, pero no son
+  experimentos: no están en `MOVES`.
+- No verificados:
+  - resolución (`500 deviceError`: el PUT cambia solo el ancho);
+  - bitrate (no se aplica; probablemente el stream está en VBR);
+  - modo WDR (`400 HLCNotDisable`);
+  - BLC (se acepta, pero se relee `false`).
+
+  WDR, HLC y BLC se excluyen entre sí, y para ANPR Hikvision recomienda WDR y
+  BLC apagados.
+- Dirección de cada ajuste (`engine.MOVES`): sale del FAQ ANPR de Hikvision
+  UD36170B V2.1, del boletín ANPR de Hikvision Oceania y del white paper LPC de
+  Axis (fuentes en el comentario del código).
+- El shutter tiene tope en 1/250 (`limits.exposure_time.maximum: 0.004` en
+  `cameras.yaml`) por la velocidad en la aguja.
 - La exportación `configurationData` responde 400: el respaldo son los XML
   del descubrimiento.
 

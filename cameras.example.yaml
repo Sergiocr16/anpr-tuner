@@ -55,7 +55,14 @@ cameras:
 
     # Limites opcionales por rol. Completar SOLO con rangos verificados en la
     # camara (verified_params.json muestra min/max/opciones reales).
+    # exposure_time en segundos: 0.004 = 1/250, el mas lento permitido. FAQ ANPR
+    # de Hikvision: <30 km/h -> 1/150-1/200; en una aguja (5-15 km/h) 1/250 da
+    # margen contra el desenfoque.
     limits: {}
+    #   exposure_time:
+    #     minimum: 0.00001
+    #     maximum: 0.004
+    #     maximum_step_per_experiment: 1
     #   zoom:
     #     minimum: 0
     #     maximum: 100

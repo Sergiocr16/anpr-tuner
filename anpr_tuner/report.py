@@ -36,6 +36,8 @@ ROLE_LABEL = {
     "resolution_width": "Resolución", "fps": "Cuadros por segundo",
     "bitrate": "Tasa de bits", "quality": "Calidad de video",
     "scene_schedule": "Horario de escenas", "scene": "Escena",
+    "hlc": "HLC (luces fuertes)", "overexpose_suppress": "Supresión de sobreexposición",
+    "dnr_mode": "Modo de reducción de ruido",
 }
 SCHEDULE_LABEL = {"disable": "desactivado", "month": "activo (por mes)"}
 

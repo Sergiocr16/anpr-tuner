@@ -73,6 +73,14 @@ ROLE_BY_TAG = {
 ROLE_BY_KEY = {
     "displayParamSwitch:mode": "scene_schedule",  # disable | month
     "mountingScenario:mode": "scene",             # escena activa (normal, frontlight...)
+    "image:WDR/mode": "wdr",                      # close | open | auto
+    "image:HLC/enabled": "hlc",
+    "image:BLC/enabled": "blc",
+    "image:Exposure/OverexposeSuppress/enabled": "overexpose_suppress",
+    "image:NoiseReduce/mode": "dnr_mode",
+    "image:NoiseReduce/AdvancedMode/FrameNoiseReduceLevel": "space_dnr",
+    "image:NoiseReduce/AdvancedMode/InterFrameNoiseReduceLevel": "time_dnr",
+    "image:SupplementLight/supplementLightMode": "supplement_light",  # irLight | close
 }
 # Roles de control: el motor los maneja, nunca experimenta con ellos.
 CONTROL_ROLES = ("scene_schedule", "scene")

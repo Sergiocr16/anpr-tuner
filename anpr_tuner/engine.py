@@ -44,20 +44,33 @@ def num(v):
         return None
 
 
-# Movimientos sugeridos por diagnostico: (rol, direccion). Direccion +1 = subir el
-# valor numerico (para exposure_time: tiempo mas largo; iris: mas abierto segun
-# la escala que reporte la camara, se mide, no se asume).
+# Movimientos sugeridos por diagnostico: (rol, direccion), en orden de
+# prioridad. Direccion +1 = subir el valor numerico (exposure_time: tiempo mas
+# largo; booleanos: activar; wdr: close -> auto -> open). Fuentes: FAQ ANPR de
+# Hikvision UD36170B V2.1 (2024) secs. 2.1/3.1/3.2, boletin ANPR Hikvision
+# Oceania, white paper LPC de Axis sec. 8:
+# - placa quemada (IR de noche): ganancia abajo (20-50), shutter mas rapido,
+#   supresion de sobreexposicion; HLC solo al final (puede dejar fantasmas).
+# - placa oscura: shutter mas lento (con tope por velocidad en limits), luego
+#   ganancia y brillo; BLC/WDR como ultimo recurso (contraluz de dia).
+# - movimiento/fantasma: shutter mas rapido, menos DNR temporal, WDR y HLC
+#   apagados ("might lead to ghostly effect").
+# - sin lectura: contraste y nitidez (Axis: contraste ~60%). Ya no se sube WDR.
+# La metrica (tasa de lectura) decide; esto solo ordena que se prueba primero.
 MOVES = {
     "F_placa_pequena": [("zoom", +1)],
-    "C_motion_blur": [("exposure_time", -1)],
-    "B_subexposicion": [("gain", +1), ("brightness", +1), ("iris", +1),
-                        ("ir_brightness", +1), ("exposure_time", +1)],
-    "A_sobreexposicion": [("exposure_time", -1), ("gain", -1), ("brightness", -1),
-                          ("iris", -1), ("ir_brightness", -1), ("hlc_level", +1)],
+    "C_motion_blur": [("exposure_time", -1), ("time_dnr", -1), ("wdr", -1), ("hlc", -1)],
+    "B_subexposicion": [("exposure_time", +1), ("gain", +1), ("brightness", +1), ("iris", +1),
+                        ("ir_brightness", +1), ("blc", +1), ("wdr", +1)],
+    "A_sobreexposicion": [("gain", -1), ("exposure_time", -1), ("overexpose_suppress", +1),
+                          ("brightness", -1), ("iris", -1), ("ir_brightness", -1),
+                          ("hlc", +1), ("hlc_level", +1)],
     "D_desenfoque": [("focus", +1), ("focus", -1)],
-    "E_ruido": [("gain", -1), ("space_dnr", +1), ("time_dnr", -1)],
-    "_sin_lectura": [("contrast", +1), ("sharpness", +1), ("wdr_level", +1)],
+    "E_ruido": [("gain", -1), ("space_dnr", +1)],
+    "_sin_lectura": [("contrast", +1), ("sharpness", +1), ("wdr", -1), ("hlc", -1)],
 }
+# Orden de enums que no son numericos ni booleanos.
+ENUM_ORDER = {"wdr": ["close", "auto", "open"]}
 
 
 class Agent:
@@ -448,6 +461,8 @@ class Agent:
             nums = [num(o) for o in opts]
             if all(n is not None for n in nums):
                 order = sorted(range(len(opts)), key=lambda i: nums[i])
+            elif p.get("role") in ENUM_ORDER and set(opts) <= set(ENUM_ORDER[p["role"]]):
+                order = sorted(range(len(opts)), key=lambda i: ENUM_ORDER[p["role"]].index(opts[i]))
             elif set(o.lower() for o in opts) <= {"true", "false", "on", "off", "open", "close"}:
                 order = sorted(range(len(opts)), key=lambda i: opts[i].lower() in ("true", "on", "open"))
             else:
