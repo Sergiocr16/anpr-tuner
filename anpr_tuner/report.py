@@ -410,6 +410,54 @@ def camera_html(store, cam, params_meta, status, view):
     for w in cam.windows:
         h.append(block_html(cam, w, block_data(store, cam, w.name, view, params_meta)))
     h.append(scenes_html(store, cam, params_meta))
+    h.append(backups_html(store, cam, params_meta))
+    return "".join(h)
+
+
+def backups_html(store, cam, params_meta):
+    """Tarjeta de respaldos manuales: crear y restaurar."""
+    import os
+    from . import backups
+    if not any(p.get("role") == "scene_schedule" and p.get("write_verified")
+               for p in params_meta.values()):
+        return ""
+    cid = esc(cam.id)
+    sess = store.active_session(cam.id)
+    pending = store.get_state(cam.id, "backup_request")
+    res = store.get_state(cam.id, "backup_result")
+    items = backups.list_backups(os.path.join(store.data_dir, cam.id))
+    h = ["<section class=card><div class=row><div><h2>Respaldos de la cámara</h2>"
+         "<p class=sub>Guarda el horario de escenas, los ajustes de las 6 escenas y el video. "
+         "Si aplicas mejoras y no te convencen, vuelve a un respaldo. Al crear uno, la cámara "
+         "pasa unos segundos por cada escena y vuelve a la suya.</p></div><span class=spacer></span>"]
+    if pending:
+        h.append("<span class='chip warn'>Pedido en curso: el motor lo ejecuta en su próximo ciclo</span>")
+    elif sess:
+        h.append("<span class=t-sub>Disponible cuando no hay una prueba en curso.</span>")
+    else:
+        h.append(f"<button data-act onclick=\"act('/api/respaldo/crear?camara={cid}',"
+                 f"'¿Crear un respaldo ahora? La cámara pasa unos segundos por cada escena.')\">"
+                 f"Crear respaldo ahora</button>")
+    h.append("</div>")
+    if items:
+        h.append("<div class=tbl-wrap><table class=tbl><tr><th>Fecha</th><th>Escena activa</th>"
+                 "<th>Horario</th><th></th></tr>")
+        for b in items:
+            btn = ""
+            if not pending and not sess:
+                btn = (f"<button class=danger data-act onclick=\"act('/api/respaldo/restaurar?camara={cid}"
+                       f"&id={esc(b['id'])}','¿Volver la cámara a este respaldo? Pasa a ser la "
+                       f"configuración inicial.')\">Restaurar</button>")
+            h.append(f"<tr><td class=mono>{fmt_ts(b['at'])}</td><td class=mono>{esc(b['active_scene'])}</td>"
+                     f"<td>{esc(SCHEDULE_LABEL.get(b['schedule_mode'], b['schedule_mode']))}</td>"
+                     f"<td>{btn}</td></tr>")
+        h.append("</table></div>")
+    else:
+        h.append("<p class=empty>Todavía no hay respaldos.</p>")
+    if res:
+        cls = "ok" if res["ok"] else "bad"
+        h.append(f"<p class='msg {cls}'>{fmt_ts(res['at'])}: {esc(res['text'])}</p>")
+    h.append("</section>")
     return "".join(h)
 
 

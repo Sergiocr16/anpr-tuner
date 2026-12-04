@@ -581,9 +581,23 @@ class Agent:
 
     def _scene_tasks(self):
         """Pedidos del panel/CLI sobre el horario de escenas y lectura periodica."""
-        from . import scenes
+        from . import backups, scenes
         if not self._sched_key():
             return
+        breq = self.state("backup_request")
+        if breq:
+            self.set_state("backup_request", None)
+            try:
+                if breq["action"] == "create":
+                    text = f"Respaldo {backups.create(self, breq.get('note', ''))} creado"
+                else:
+                    text = backups.restore(self, breq["id"])
+                ok = True
+            except (scenes.SceneError, isapi.IsapiError, OSError) as e:
+                ok, text = False, str(e)
+                self.log(f"respaldo ({breq['action']}): {e}")
+            self.set_state("backup_result", {"at": time.time(), "req_at": breq["at"],
+                                             "action": breq["action"], "ok": ok, "text": text})
         req = self.state("scene_request")
         if req:
             self.set_state("scene_request", None)

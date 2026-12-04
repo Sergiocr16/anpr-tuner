@@ -489,7 +489,9 @@ class FakeSceneCamera:
         self.images = {"frontlight": IMAGE_XML,
                        "normal": IMAGE_XML.replace(b"<GainLevel>50", b"<GainLevel>30"),
                        "custom1": IMAGE_XML.replace(b"<GainLevel>50", b"<GainLevel>70"),
-                       "custom2": IMAGE_XML.replace(b"<GainLevel>50", b"<GainLevel>70")}
+                       "custom2": IMAGE_XML.replace(b"<GainLevel>50", b"<GainLevel>70"),
+                       "backlight": IMAGE_XML.replace(b"<GainLevel>50", b"<GainLevel>40"),
+                       "lowIllumination": IMAGE_XML.replace(b"<GainLevel>50", b"<GainLevel>60")}
         self.ranges = list(ORIG_RANGES)
         self.writable_paths = set()
         self.puts = []
@@ -741,6 +743,32 @@ class TestSceneApply(TestEngineScenes):
         self.assertEqual(self.fake.schedule, "month")
         for sc, doc in self.orig_images.items():
             self.assertEqual(scenes._leaves(self.fake.images[sc]), scenes._leaves(doc), sc)
+
+    def test_manual_backup_restore(self):
+        from unittest import mock
+        from anpr_tuner import backups
+        self.store.end_session("cam1", "stopped")
+        with mock.patch.object(scenes.time, "sleep", lambda s: None):
+            bid = backups.create(self.ag)
+            self.assertEqual(self.fake.schedule, "month")
+            self.assertEqual(self.fake.images, self.orig_images)
+            self.assertEqual(len(backups.list_backups(self.ag.dir)[0]["scenes"]), 6)
+            # cambios que "no convencen": horario y dos escenas
+            self.fake.ranges = [(0, 1440, "custom1")]
+            self.fake.images["custom1"] = IMAGE_XML
+            self.fake.images["normal"] = IMAGE_XML.replace(b"<GainLevel>50", b"<GainLevel>10")
+            self.assertIn("restaurada", backups.restore(self.ag, bid))
+        self.assertEqual(self.fake.ranges, ORIG_RANGES)
+        self.assertEqual(self.fake.schedule, "month")
+        for sc, doc in self.orig_images.items():
+            self.assertEqual(scenes._leaves(self.fake.images[sc]), scenes._leaves(doc), sc)
+        with self.assertRaises(scenes.SceneError):
+            backups.restore(self.ag, "../../x")
+
+    def test_backup_refused_during_session(self):
+        from anpr_tuner import backups
+        with self.assertRaises(scenes.SceneError):
+            backups.create(self.ag)
 
     def test_apply_refused_during_session(self):
         self.start_experiment()

@@ -134,6 +134,10 @@ ajustes por hora:
 **Aplicar horario en la cámara** respalda primero el horario y las escenas que
 toca. **Volver al horario original** los deja exactamente como estaban.
 
+La tarjeta **Respaldos de la cámara** guarda en cualquier momento (sin prueba
+en curso) el horario, los ajustes de las 6 escenas y el video. **Restaurar**
+vuelve la cámara a ese respaldo y lo toma como la nueva configuración inicial.
+
 ### Acceso remoto
 
 El panel escucha solo en la Pi. Para verlo desde afuera, agregá en RemoteIoT
@@ -155,6 +159,7 @@ termine la puesta en marcha.
 | `tuner.py validate <id> correct\|wrong [--plate X]` | Validación humana de una lectura |
 | `tuner.py escenas plan` | Muestra el horario de escenas propuesto (solo lectura) |
 | `tuner.py escenas aplicar` / `revertir` | Escribe ese horario en la cámara / vuelve al original |
+| `tuner.py respaldo lista` / `crear` / `restaurar <id>` | Respaldos manuales de la imagen (horario, escenas, video) |
 | `tuner.py finalize` | Congela las configuraciones ganadoras (paso a producción) |
 | `tuner.py rollback` | Restaura la configuración inicial de la cámara |
 | `tuner.py resume` / `unlock` | Levanta una suspensión o el candado de contraseña |

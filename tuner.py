@@ -12,6 +12,7 @@ Comandos principales (ver README.md):
   approve/reject   modo supervisado
   finalize         congela las configuraciones ganadoras (aprobacion humana)
   escenas          plan | aplicar | revertir el horario de escenas de la camara
+  respaldo         lista | crear | restaurar <id>: respaldos manuales de la imagen
   resume / unlock / rollback
 """
 import argparse
@@ -33,7 +34,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from anpr_tuner import config as C  # noqa: E402
-from anpr_tuner import discovery, isapi, report, scenes  # noqa: E402
+from anpr_tuner import backups, discovery, isapi, report, scenes  # noqa: E402
 from anpr_tuner.engine import DEFAULT_WINDOW, Agent  # noqa: E402
 from anpr_tuner.events import AlertStream  # noqa: E402
 from anpr_tuner.store import Store  # noqa: E402
@@ -353,6 +354,21 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
                 return self._send(409, "no hay prueba en curso")
             log(f"[{cam.id}] prueba dia {sess['day']} detenida desde el panel")
             return self._send(200, "ok")
+        if path in ("/api/respaldo/crear", "/api/respaldo/restaurar"):
+            if store.get_state(cam.id, "backup_request"):
+                return self._send(409, "Ya hay un pedido en curso")
+            if store.active_session(cam.id):
+                return self._send(409, "Hay una prueba en curso")
+            req = {"action": "create" if path.endswith("crear") else "restore", "at": time.time()}
+            if req["action"] == "restore":
+                bid = (urllib.parse.parse_qs(query).get("id") or [""])[0]
+                if not backups.ID_RE.match(bid) or not any(
+                        b["id"] == bid for b in backups.list_backups(os.path.join(self.directory, cam.id))):
+                    return self._send(404, "Respaldo desconocido")
+                req["id"] = bid
+            store.set_state(cam.id, "backup_request", req)
+            log(f"[{cam.id}] pedido de respaldo desde el panel: {req['action']} {req.get('id', '')}")
+            return self._send(200, "Pedido enviado")
         if path in ("/api/escenas/aplicar", "/api/escenas/revertir"):
             action = "apply" if path.endswith("aplicar") else "revert"
             if store.get_state(cam.id, "scene_request"):
@@ -562,6 +578,43 @@ def print_plan(plan):
         print(f"   nota: {n}")
 
 
+def wait_request(store, cam, key_req, key_res, req):
+    store.set_state(cam.id, key_req, req)
+    print("pedido enviado al motor; esperando...")
+    for _ in range(180):
+        res = store.get_state(cam.id, key_res)
+        if res and res.get("req_at") == req["at"]:
+            print(("OK: " if res["ok"] else "ERROR: ") + res["text"])
+            return
+        time.sleep(1)
+    if store.get_state(cam.id, key_req) == req:
+        store.set_state(cam.id, key_req, None)
+        print("el motor no respondio (no esta corriendo?): pedido cancelado. "
+              "Iniciar 'tuner.py run' y repetir.")
+    else:
+        print("el motor sigue trabajando: revisar el log")
+
+
+def cmd_respaldo(a):
+    """Respaldos manuales: lista (solo lectura), crear y restaurar (los ejecuta el motor)."""
+    s, env, cams, store = setup(a)
+    for cam in cams:
+        if a.accion == "lista":
+            for b in backups.list_backups(os.path.join(s.data_dir, cam.id)):
+                print(f"   {b['id']}  escena activa {b['active_scene']}, horario {b['schedule_mode']}, "
+                      f"{len(b['scenes'])} escenas {b.get('note') or ''}")
+            continue
+        req = {"action": "create" if a.accion == "crear" else "restore", "at": time.time()}
+        if req["action"] == "restore":
+            if not a.id:
+                sys.exit("falta el id del respaldo (ver 'tuner.py respaldo lista')")
+            if input(f"Escribir RESTAURAR para volver la camara al respaldo {a.id}: ").strip() != "RESTAURAR":
+                print("cancelado")
+                continue
+            req["id"] = a.id
+        wait_request(store, cam, "backup_request", "backup_result", req)
+
+
 def cmd_escenas(a):
     """El plan es solo lectura. Aplicar/revertir lo ejecuta el motor en su ciclo
     (un solo proceso escribe en la camara): aqui se deja el pedido y se espera."""
@@ -642,6 +695,10 @@ def main():
     sp.add_parser("resume").set_defaults(f=cmd_resume)
     sp.add_parser("unlock").set_defaults(f=cmd_unlock)
     sp.add_parser("rollback").set_defaults(f=cmd_rollback)
+    p = sp.add_parser("respaldo")
+    p.add_argument("accion", choices=["lista", "crear", "restaurar"])
+    p.add_argument("id", nargs="?")
+    p.set_defaults(f=cmd_respaldo)
     p = sp.add_parser("escenas")
     p.add_argument("accion", choices=["plan", "aplicar", "revertir"])
     p.set_defaults(f=cmd_escenas)

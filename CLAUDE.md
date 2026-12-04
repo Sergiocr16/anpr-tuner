@@ -65,6 +65,7 @@ Un solo proceso: `tuner.py run --serve`.
 | `anpr_tuner/engine.py` | `Agent`: ciclo observar → medir → cambiar → comparar → conservar/revertir |
 | `anpr_tuner/store.py` | SQLite: events, configs, experiments, changes, stable, sessions, state |
 | `anpr_tuner/scenes.py` | Horario de escenas para producción: plan, aplicar, revertir |
+| `anpr_tuner/backups.py` | Respaldos manuales (horario, 6 escenas, video): crear y restaurar |
 | `anpr_tuner/report.py` | Panel HTML por bloque y por día (estilo aditum-gate), generado en cada request |
 
 Flujo:
@@ -156,6 +157,11 @@ su propio juego de ajustes. Reglas en `engine.py`:
 - Solo el motor escribe: el panel (`/api/escenas/aplicar|revertir`) y
   `tuner.py escenas aplicar|revertir` dejan `state.scene_request` y `tick()`
   lo ejecuta. `tuner.py escenas plan` es solo lectura.
+- Respaldos manuales (`backups.py`, tarjeta "Respaldos de la cámara",
+  `tuner.py respaldo lista|crear|restaurar <id>`): guardan el horario, el
+  documento de imagen de cada escena y el del video en `data/<cam>/respaldos/`.
+  Restaurar verifica la relectura y redefine `__default__`. Siguen el mismo
+  patrón de pedido (`state.backup_request`) y no corren durante una prueba.
 - No se aplica con una prueba en curso ni junto con `finalize`. Los parámetros
   de video (fps, calidad) no van por escena.
 
