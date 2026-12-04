@@ -798,6 +798,28 @@ class TestSceneApply(TestEngineScenes):
             with self.assertRaises(scenes.SceneError):
                 backups.delete(self.ag.dir, bad)
 
+    def test_request_pending_until_done(self):
+        from unittest import mock
+        from anpr_tuner import backups
+        self.store.end_session("cam1", "stopped")
+        seen = {}
+        real = backups.create
+        def spy(ag, note=""):
+            seen["pending"] = self.store.get_state("cam1", "backup_request")
+            return real(ag, note)
+        with mock.patch.object(scenes.time, "sleep", lambda s: None), \
+                mock.patch.object(backups, "create", spy):
+            self.store.set_state("cam1", "backup_request", {"action": "create", "at": 1})
+            self.ag.tick()
+        self.assertTrue(seen["pending"]["running"])        # en curso mientras trabaja
+        self.assertIsNone(self.store.get_state("cam1", "backup_request"))
+        self.assertTrue(self.store.get_state("cam1", "backup_result")["ok"])
+        # reinicio a mitad de un pedido: no se reintenta, queda como interrumpido
+        self.store.set_state("cam1", "backup_request", {"action": "create", "at": 2, "running": True})
+        self.ag.tick()
+        self.assertIsNone(self.store.get_state("cam1", "backup_request"))
+        self.assertIn("interrumpió", self.store.get_state("cam1", "backup_result")["text"])
+
     def test_backup_refused_during_session(self):
         from anpr_tuner import backups
         with self.assertRaises(scenes.SceneError):

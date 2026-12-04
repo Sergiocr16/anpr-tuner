@@ -617,7 +617,8 @@ def wait_request(store, cam, key_req, key_res, req):
             print(("OK: " if res["ok"] else "ERROR: ") + res["text"])
             return
         time.sleep(1)
-    if store.get_state(cam.id, key_req) == req:
+    cur = store.get_state(cam.id, key_req)
+    if cur and cur.get("at") == req["at"] and not cur.get("running"):
         store.set_state(cam.id, key_req, None)
         print("el motor no respondio (no esta corriendo?): pedido cancelado. "
               "Iniciar 'tuner.py run' y repetir.")
@@ -688,7 +689,8 @@ def cmd_escenas(a):
                 break
             time.sleep(1)
         else:
-            if store.get_state(cam.id, "scene_request") == req:
+            cur = store.get_state(cam.id, "scene_request")
+            if cur and cur.get("at") == req["at"] and not cur.get("running"):
                 store.set_state(cam.id, "scene_request", None)
                 print("el motor no respondio (no esta corriendo?): pedido cancelado. "
                       "Iniciar 'tuner.py run' y repetir.")

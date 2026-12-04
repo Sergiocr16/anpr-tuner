@@ -583,8 +583,15 @@ class Agent:
         if not self._sched_key():
             return
         breq = self.state("backup_request")
-        if breq:
+        if breq and breq.get("running"):
+            # el motor se reinicio a mitad del pedido: no se reintenta solo
             self.set_state("backup_request", None)
+            self.set_state("backup_result", {"at": time.time(), "req_at": breq["at"],
+                                             "action": breq["action"], "ok": False,
+                                             "text": "El pedido se interrumpió (reinicio del motor). Repetirlo."})
+            breq = None
+        if breq:
+            self.set_state("backup_request", dict(breq, running=True))
             try:
                 if breq["action"] == "create":
                     text = f"Respaldo {backups.create(self, breq.get('note', ''))} creado"
@@ -596,9 +603,16 @@ class Agent:
                 self.log(f"respaldo ({breq['action']}): {e}")
             self.set_state("backup_result", {"at": time.time(), "req_at": breq["at"],
                                              "action": breq["action"], "ok": ok, "text": text})
+            self.set_state("backup_request", None)
         req = self.state("scene_request")
-        if req:
+        if req and req.get("running"):
             self.set_state("scene_request", None)
+            self.set_state("scene_result", {"at": time.time(), "req_at": req["at"],
+                                            "action": req["action"], "ok": False,
+                                            "text": "El pedido se interrumpió (reinicio del motor). Repetirlo."})
+            req = None
+        if req:
+            self.set_state("scene_request", dict(req, running=True))
             try:
                 if req["action"] == "apply":
                     plan = scenes.plan_for(self.store, self.cam, self.params)
@@ -611,6 +625,7 @@ class Agent:
                 self.log(f"horario de escenas ({req['action']}): {e}")
             self.set_state("scene_result", {"at": time.time(), "req_at": req["at"],
                                             "action": req["action"], "ok": ok, "text": text})
+            self.set_state("scene_request", None)
         info = self.state("scene_info")
         if not info or time.time() - info["at"] > 1800:
             try:
