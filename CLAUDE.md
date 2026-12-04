@@ -60,8 +60,8 @@ Un solo proceso: `tuner.py run --serve`.
 | `anpr_tuner/config.py` | `cameras.yaml` (bloques, modos, límites, `session_hours`) y `.env` |
 | `anpr_tuner/isapi.py` | Cliente digest, lista negra de escritura, candado de 401, set_credentials en caliente |
 | `anpr_tuner/discovery.py` | Descubrimiento solo lectura, respaldo `configurationData`, `verify_writes` |
-| `anpr_tuner/events.py` | `alertStream` (multipart, una conexión, reconexión con espera creciente) |
-| `anpr_tuner/quality.py` | Métricas de placa y escena (estimaciones), diagnósticos A–F, formato CR |
+| `anpr_tuner/events.py` | `alertStream` (multipart leído con `raw.read1`, una conexión, reconexión con espera creciente) |
+| `anpr_tuner/quality.py` | Métricas de placa y escena (estimaciones), diagnósticos A–F, formato CR, zona del carril |
 | `anpr_tuner/engine.py` | `Agent`: ciclo observar → medir → cambiar → comparar → conservar/revertir |
 | `anpr_tuner/store.py` | SQLite: events, configs, experiments, changes, stable, sessions, state |
 | `anpr_tuner/scenes.py` | Horario de escenas para producción: plan, aplicar, revertir |
@@ -69,7 +69,9 @@ Un solo proceso: `tuner.py run --serve`.
 
 Flujo:
 
-- El hilo de `AlertStream` entrega eventos a `Agent.on_event`.
+- El hilo de `AlertStream` entrega eventos a `Agent.on_event`. Al llegar el
+  XML del evento llama `Agent.on_detect`, que toma una captura del video por
+  si el evento no trae la foto completa.
 - El hilo principal llama `Agent.tick()` cada 15 s.
 - El panel corre en un hilo del mismo proceso y comparte el `Store`.
 
@@ -167,10 +169,36 @@ su propio juego de ajustes. Reglas en `engine.py`:
 - La exportación `configurationData` responde 400: el respaldo son los XML
   del descubrimiento.
 
+### Eventos y fotos
+
+- **`alertStream`:** este firmware manda `EventNotificationAlert` con
+  `eventType` ANPR (`licensePlate`, `confidenceLevel`, `direction`, `line`) y
+  hasta 2 fotos: el recorte de la placa y `detectionPicture`, o
+  `vehiclePicture` si no hay placa. Además envía un latido `videoloss` cada
+  ~10 s.
+- **Lectura del stream:** con `iter_content(16384)` los eventos llegaban ~5 min
+  tarde, porque esperaba a juntar 16 KB. Por eso se lee con `raw.read1`.
+- **Hora:** la Pi corre en UTC. `tuner.py` fija la zona del proceso desde
+  `utc_offset_hours` (`set_local_tz`), y logs, panel y archivos van en hora
+  local.
+- **Zona del carril:** la cámara reporta `line=1` para todo vehículo, incluso
+  en otro carril. La zona válida sale de las líneas de carril del VCA
+  (`/ISAPI/Traffic/channels/1/vehicleDetect`, solo GET, cada 30 min). Un
+  vehículo cuenta si el punto inferior central de su `vehicelRect` (así lo
+  escribe la cámara) queda entre la primera y la última línea. Si no, se
+  guarda con `events.ignored = "otro carril"` y queda fuera de métricas,
+  diagnósticos y panel. `lane_x` en `cameras.yaml` es la alternativa manual.
+  Toda consulta que mida debe filtrar `ignored is null`.
+- **Fotos:** solo se guarda el recorte de la placa. La foto completa se mide y
+  se descarta. `retention_days` se aplica una vez al día y conserva los
+  recortes de experimentos y el mejor por config y bloque. Con menos de 1 GB
+  libre no se guardan fotos.
+- **Diagnóstico:** `raw_events/` guarda los primeros eventos crudos y
+  `raw_events/partes.log` las partes que el parser no reconoce (sin datos
+  personales).
+
 ## Pendiente
 
-- Formato de `alertStream` en este firmware: revisar `data/<cam>/raw_events/`
-  con los primeros eventos.
 - Zoom y enfoque: `PTZCtrl/.../zoomFocus` responde 403 y
   `focusConfiguration` no tiene capacidades. Hoy no se ajustan.
 - `finalize` (horario aplicado desde el motor) y el horario de escenas son

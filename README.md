@@ -219,6 +219,13 @@ no acepta cambios de imagen. El motor lo desactiva para ajustar, guarda los
 valores de la escena activa y, al volver a la configuración inicial, los
 devuelve y lo reactiva tal como estaba.
 
-Falta validar el formato de los eventos del firmware. Zoom, enfoque,
-resolución y bitrate no se ajustan todavía, ni las regiones de captura y la
-dirección del carril.
+Los eventos de la cámara se leen en tiempo real, con la placa, su confianza y
+las fotos. Para la zona válida del carril se usan las líneas de carril que
+tiene configuradas la propia cámara (VCA). Un vehículo de otro carril se
+guarda, pero no cuenta para decidir.
+
+Solo se guarda el recorte de la placa (unos 5 KB por vehículo). Los recortes
+se borran a los 30 días (`retention_days`), salvo los ejemplos que muestra el
+panel. Con menos de 1 GB libre deja de guardar fotos y sigue midiendo.
+
+Zoom, enfoque, resolución y bitrate todavía no se ajustan.
