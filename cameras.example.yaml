@@ -1,0 +1,56 @@
+# Copiar a cameras.yaml (no se versiona) y ajustar por instalacion.
+# Credenciales: en .env con el prefijo CAM_<ID EN MAYUSCULAS>_ (ver .env.example).
+
+global:
+  data_dir: data            # placas e imagenes: datos personales, fuera de git
+  utc_offset_hours: -6      # Costa Rica
+  retention_days: 30
+
+cameras:
+  - id: entrada_principal
+    location: "Entrada principal - carril de ingreso"
+    # observation | supervised | commissioning | production
+    #   commissioning = puesta en marcha: experimenta y revierte sin pedir aprobacion
+    operating_mode: commissioning
+
+    tuning_windows:
+      - name: entrada_matutina
+        days: [monday, tuesday, wednesday, thursday, friday]
+        start: "06:00"
+        end: "09:00"
+      - name: salida_vespertina
+        days: [monday, tuesday, wednesday, thursday, friday]
+        start: "16:00"
+        end: "19:00"
+      - name: nocturna
+        days: [monday, tuesday, wednesday, thursday, friday, saturday, sunday]
+        start: "19:00"
+        end: "21:00"
+
+    interval_minutes: 30           # franjas de analisis dentro de cada ventana
+    minimum_vehicle_samples: 30    # vehiculos minimos para evaluar una config
+    baseline_samples: 30           # vehiculos de linea base antes de experimentar
+    best_results_to_keep: 3
+    change_cooldown_minutes: 15
+    max_changes_per_day: 8
+    auto_rollback_drop: 0.20       # caida de tasa que revierte antes de completar la muestra
+
+    # Nombres de parametro = claves o roles de data/<id>/verified_params.json
+    # (salen del descubrimiento). "all_verified" = todos los verificados.
+    allowed_parameters: all_verified
+
+    # Paso maximo por experimento cuando no hay limite explicito:
+    # fraccion del rango que REPORTA la camara.
+    default_max_step_fraction: 0.05
+
+    # Limites opcionales por rol. Completar SOLO con rangos verificados en la
+    # camara (verified_params.json muestra min/max/opciones reales).
+    limits: {}
+    #   zoom:
+    #     minimum: 0
+    #     maximum: 100
+    #     maximum_step_per_experiment: 3
+    #     stabilization_seconds: 20
+
+    # Placas de vehiculos de prueba conocidos: una lectura igual cuenta como validada.
+    known_plates: []

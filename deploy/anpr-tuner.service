@@ -1,0 +1,20 @@
+# Servicio systemd. Instalar (requiere sudo):
+#   sudo cp deploy/anpr-tuner.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now anpr-tuner
+# El motor solo experimenta dentro de las ventanas de cameras.yaml; fuera de
+# ellas observa y mantiene la configuracion estable.
+[Unit]
+Description=ANPR tuner (optimizacion de imagen Hikvision)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/anpr-tuner
+ExecStart=/usr/bin/python3 -I /home/pi/anpr-tuner/tuner.py run
+Restart=on-failure
+RestartSec=30
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

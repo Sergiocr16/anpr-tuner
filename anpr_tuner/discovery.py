@@ -1,0 +1,225 @@
+"""Descubrimiento (solo GET): identifica modelo/firmware, respalda la config
+inicial y deriva los parametros ajustables de lo que la camara REPORTA.
+
+Un parametro solo existe para el optimizador si:
+  1. aparece en un documento de valores (p.ej. /ISAPI/Image/channels/1), y
+  2. el documento de capacidades correspondiente declara sus opciones
+     (atributo opt) o su rango (min/max).
+Ademas, antes de usarlo, verify_writes() comprueba que se puede cambiar y
+restaurar (write_verified). Nada se asume por existir en otros modelos.
+"""
+import hashlib
+import json
+import os
+import time
+
+from . import isapi
+
+# Rutas de solo lectura a consultar. Un 404/403 solo significa "no soportado".
+# (nombre, ruta de valores, ruta de capacidades o None)
+PROBES = [
+    ("deviceInfo", "/ISAPI/System/deviceInfo", None),
+    ("systemCapabilities", "/ISAPI/System/capabilities", None),
+    ("videoInputs", "/ISAPI/System/Video/inputs/channels", None),
+    ("videoInput1", "/ISAPI/System/Video/inputs/channels/1", None),
+    ("image", "/ISAPI/Image/channels/1", "/ISAPI/Image/channels/1/capabilities"),
+    ("imageChannels", "/ISAPI/Image/channels", None),
+    ("focusConfiguration", "/ISAPI/Image/channels/1/focusConfiguration",
+     "/ISAPI/Image/channels/1/focusConfiguration/capabilities"),
+    ("lensInitialization", "/ISAPI/Image/channels/1/lensInitialization", None),
+    ("imageSwitch", "/ISAPI/Image/channels/1/ISPMode", None),
+    ("streaming101", "/ISAPI/Streaming/channels/101",
+     "/ISAPI/Streaming/channels/101/capabilities"),
+    ("ptzCapabilities", "/ISAPI/PTZCtrl/channels/1/capabilities", None),
+    ("ptzStatus", "/ISAPI/PTZCtrl/channels/1/status", None),
+    ("ptzAbsoluteZoomFocus", "/ISAPI/PTZCtrl/channels/1/zoomFocus",
+     "/ISAPI/PTZCtrl/channels/1/zoomFocus/capabilities"),
+    ("trafficCapabilities", "/ISAPI/Traffic/capabilities", None),
+    ("trafficChannelCapabilities", "/ISAPI/Traffic/channels/1/capabilities", None),
+    ("eventCapabilities", "/ISAPI/Event/capabilities", None),
+    ("eventChannelCapabilities", "/ISAPI/Event/channels/capabilities", None),
+    ("time", "/ISAPI/System/time", None),
+]
+SNAPSHOT = "/ISAPI/Streaming/channels/101/picture"
+FULL_BACKUP = "/ISAPI/System/configurationData"  # GET = exportar (binario cifrado)
+
+# Rol semantico por nombre de etiqueta Hikvision. Solo etiqueta lo que la
+# camara ya devolvio; no crea parametros.
+ROLE_BY_TAG = {
+    "ShutterLevel": "exposure_time", "ExposureTime": "exposure_time",
+    "GainLevel": "gain", "GainLimit": "gain_limit",
+    "IrisLevel": "iris", "ExposureType": "exposure_mode",
+    "WDRLevel": "wdr_level", "WDRMode": "wdr", "HLCLevel": "hlc_level",
+    "BLCMode": "blc", "brightnessLevel": "brightness", "contrastLevel": "contrast",
+    "SharpnessLevel": "sharpness", "SpectralLevel": "space_dnr",
+    "TemporalLevel": "time_dnr", "GeneralLevel": "dnr_level",
+    "IrcutFilterType": "day_night", "nightToDayFilterLevel": "day_night_sensitivity",
+    "FocusStyle": "focus_mode", "MinFocusDistance": "focus_min_distance",
+    "SupplementLightMode": "supplement_light", "irLightBrightness": "ir_brightness",
+    "mixedLightBrightnessRegulatMode": "supplement_light_mode",
+    "videoResolutionWidth": "resolution_width", "maxFrameRate": "fps",
+    "constantBitRate": "bitrate", "fixedQuality": "quality",
+    "zoom": "zoom", "focus": "focus", "Zoom": "zoom", "Focus": "focus",
+}
+# Hojas que no son parametros de imagen (identificadores, nombres, regiones).
+SKIP_TAGS = {"id", "channelName", "enabled_unused", "positionX", "positionY",
+             "RegionCoordinatesList", "Region", "RegionCoordinates", "x", "y"}
+
+
+def _save(dirpath, name, data, ext="xml"):
+    p = os.path.join(dirpath, f"{name}.{ext}")
+    with open(p, "wb") as f:
+        f.write(data)
+    os.chmod(p, 0o600)
+    return p
+
+
+def _leaves(el, prefix=()):
+    kids = list(el)
+    if not kids:
+        yield prefix, el
+        return
+    seen = {}
+    for k in kids:
+        seen[k.tag] = seen.get(k.tag, 0) + 1
+    for k in kids:
+        if seen[k.tag] > 1 or k.tag in SKIP_TAGS:
+            continue  # listas repetidas (regiones, etc.) no son escalares
+        yield from _leaves(k, prefix + (k.tag,))
+
+
+def derive_params(name, path, doc_xml, caps_xml):
+    """Cruza documento de valores con capacidades -> parametros candidatos."""
+    vroot, _ = isapi.parse_xml(doc_xml)
+    croot, _ = isapi.parse_xml(caps_xml)
+    out = {}
+    for sel, el in _leaves(vroot):
+        if not sel or sel[-1] in SKIP_TAGS:
+            continue
+        cap = isapi.find(croot, list(sel))
+        if cap is None:
+            continue
+        a = cap.attrib
+        p = {"path": path, "selector": list(sel), "source": name,
+             "current": (el.text or "").strip(), "write_verified": False}
+        if "opt" in a:
+            p.update(type="enum", options=[o.strip() for o in a["opt"].split(",") if o.strip()])
+            if len(p["options"]) < 2:
+                continue
+        elif "min" in a and "max" in a:
+            try:
+                p.update(type="int", min=float(a["min"]), max=float(a["max"]))
+            except ValueError:
+                continue
+            if p["max"] <= p["min"]:
+                continue
+        else:
+            continue
+        role = ROLE_BY_TAG.get(sel[-1])
+        # el mismo tag puede repetirse en secciones distintas (p.ej. Day/Night)
+        key = f"{name}:{'/'.join(sel)}"
+        p["role"] = role
+        out[key] = p
+    return out
+
+
+def run(client, outdir):
+    """Ejecuta el descubrimiento. Devuelve dict resumen; deja todo en outdir."""
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    d = os.path.join(outdir, "discovery", ts)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    summary = {"at": ts, "probes": {}, "device": {}}
+    params = {}
+    for name, path, caps in PROBES:
+        r = client.get(path)
+        entry = {"path": path, "status": r.status_code}
+        if r.status_code == 200:
+            entry["file"] = os.path.basename(_save(d, name, r.content))
+            if caps:
+                rc = client.get(caps)
+                entry["caps_status"] = rc.status_code
+                if rc.status_code == 200:
+                    _save(d, name + ".capabilities", rc.content)
+                    try:
+                        params.update(derive_params(name, path, r.content, rc.content))
+                    except Exception as e:
+                        entry["derive_error"] = str(e)[:200]
+        summary["probes"][name] = entry
+        if name == "deviceInfo" and r.status_code == 200:
+            root, _ = isapi.parse_xml(r.content)
+            for t in ("deviceName", "model", "firmwareVersion", "firmwareReleasedDate",
+                      "deviceType", "encoderVersion"):
+                el = isapi.find(root, [t])
+                if el is not None:
+                    summary["device"][t] = (el.text or "").strip()
+    # respaldo completo exportable (se puede importar desde la web de la camara)
+    try:
+        r = client.get(FULL_BACKUP, timeout=(5, 60))
+        summary["full_backup_status"] = r.status_code
+        if r.status_code == 200 and r.content:
+            _save(d, "configurationData", r.content, "bin")
+            summary["full_backup_sha256"] = hashlib.sha256(r.content).hexdigest()
+    except isapi.IsapiError as e:
+        summary["full_backup_error"] = str(e)
+    r = client.get(SNAPSHOT, timeout=(5, 20))
+    summary["snapshot_status"] = r.status_code
+    if r.status_code == 200:
+        _save(d, "snapshot", r.content, "jpg")
+    summary["params_derived"] = len(params)
+    with open(os.path.join(d, "summary.json"), "w") as f:
+        json.dump(summary, f, indent=1, ensure_ascii=False)
+    with open(os.path.join(d, "params_candidates.json"), "w") as f:
+        json.dump(params, f, indent=1, ensure_ascii=False)
+    return d, summary, params
+
+
+def neighbor(p, current):
+    """Valor valido adyacente al actual (para probar escritura+restauracion)."""
+    if p["type"] == "enum":
+        opts = p["options"]
+        if current in opts:
+            i = opts.index(current)
+            return opts[i + 1] if i + 1 < len(opts) else opts[i - 1]
+        return None
+    try:
+        v = float(current)
+    except (TypeError, ValueError):
+        return None
+    step = max(1, round((p["max"] - p["min"]) * 0.05))
+    n = v + step if v + step <= p["max"] else v - step
+    return str(int(n)) if float(n).is_integer() else str(n)
+
+
+def verify_writes(client, params, keys, log):
+    """Para cada parametro: cambia a un valor vecino, relee, restaura, relee.
+    Marca write_verified solo si ambas relecturas coinciden. Siempre intenta
+    restaurar el valor original aunque falle la prueba."""
+    for k in keys:
+        p = params[k]
+        client.writable_paths.add(p["path"])
+        try:
+            orig = client.read_value(p["path"], p["selector"])
+            nv = neighbor(p, orig)
+            if nv is None:
+                p["write_verified"] = False
+                p["verify_note"] = "sin valor vecino valido"
+                continue
+            try:
+                _, got = client.write_value(p["path"], p["selector"], nv)
+            finally:
+                _, back = client.write_value(p["path"], p["selector"], orig)
+            ok = (got == nv and back == orig)
+            p["write_verified"] = ok
+            p["verify_note"] = f"{orig}->{nv} leyo {got}; restaurado leyo {back}"
+            log(f"verificacion {k}: {'OK' if ok else 'FALLO'} ({p['verify_note']})")
+        except isapi.WriteForbidden as e:
+            p["write_verified"] = False
+            p["verify_note"] = str(e)
+        except isapi.IsapiError as e:
+            p["write_verified"] = False
+            p["verify_note"] = str(e)[:200]
+            log(f"verificacion {k}: error {e}")
+            if isinstance(e, isapi.AuthLockout):
+                raise
+        time.sleep(1)
+    return params

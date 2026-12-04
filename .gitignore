@@ -1,0 +1,14 @@
+# Credenciales
+.env
+*.env
+!.env.example
+
+# Datos: placas, imagenes y configuraciones de camaras reales (datos personales)
+data/
+
+__pycache__/
+*.pyc
+.venv/
+
+# Config local de cada instalacion (copiar de cameras.example.yaml)
+cameras.yaml

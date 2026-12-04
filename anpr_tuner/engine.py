@@ -1,0 +1,533 @@
+"""Motor de optimizacion por camara.
+
+Ciclo: OBSERVAR -> MEDIR -> MODIFICAR -> RECOPILAR -> COMPARAR -> CONSERVAR/REVERTIR
+
+Reglas:
+- Solo toca parametros de verified_params.json con write_verified=true y
+  autorizados en la config (allowed_parameters / limits).
+- Un parametro por experimento. Linea base y experimento se comparan en la
+  misma ventana y con la misma condicion de iluminacion.
+- La metrica principal es la tasa de lecturas con formato de placa valido (o la
+  precision real si hay validaciones suficientes); la calidad de imagen solo
+  desempata.
+- Fuera de las ventanas se vuelve a la configuracion estable "__default__"
+  (la inicial, hasta que una persona finalice la puesta en marcha).
+- Errores de comunicacion al escribir => suspender y restaurar.
+"""
+import json
+import math
+import os
+import time
+from datetime import datetime, timedelta, timezone
+from fractions import Fraction
+
+from . import isapi, quality
+from .store import config_hash
+
+DEFAULT_WINDOW = "__default__"
+WARMUP_MIN_S = 20
+
+
+def num(v):
+    """'1/250' -> 0.004 ; '50' -> 50.0 ; otro -> None."""
+    try:
+        return float(Fraction(str(v).strip()))
+    except (ValueError, ZeroDivisionError):
+        return None
+
+
+# Movimientos sugeridos por diagnostico: (rol, direccion). Direccion +1 = subir el
+# valor numerico (para exposure_time: tiempo mas largo; iris: mas abierto segun
+# la escala que reporte la camara, se mide, no se asume).
+MOVES = {
+    "F_placa_pequena": [("zoom", +1)],
+    "C_motion_blur": [("exposure_time", -1)],
+    "B_subexposicion": [("gain", +1), ("brightness", +1), ("iris", +1),
+                        ("ir_brightness", +1), ("exposure_time", +1)],
+    "A_sobreexposicion": [("exposure_time", -1), ("gain", -1), ("brightness", -1),
+                          ("iris", -1), ("ir_brightness", -1), ("hlc_level", +1)],
+    "D_desenfoque": [("focus", +1), ("focus", -1)],
+    "E_ruido": [("gain", -1), ("space_dnr", +1), ("time_dnr", -1)],
+    "_sin_lectura": [("contrast", +1), ("sharpness", +1), ("wdr_level", +1)],
+}
+
+
+class Agent:
+    def __init__(self, settings, cam, store, client, log):
+        self.s, self.cam, self.store, self.client = settings, cam, store, client
+        self.log = lambda m: log(f"[{cam.id}] {m}")
+        self.dir = os.path.join(settings.data_dir, cam.id)
+        os.makedirs(self.dir, mode=0o700, exist_ok=True)
+        self.tz = timezone(timedelta(hours=settings.utc_offset_hours))
+        self.params = self._load_params()
+        for p in self.params.values():
+            client.writable_paths.add(p["path"])
+        self.current = {}
+        self.current_hash = None
+        self.last_read = 0
+        self.last_snapshot = 0
+        self.stream = None
+
+    # ------------------------------------------------------------------ util
+    def _load_params(self):
+        p = os.path.join(self.dir, "verified_params.json")
+        if not os.path.exists(p):
+            return {}
+        with open(p) as f:
+            allp = json.load(f)
+        return {k: v for k, v in allp.items() if v.get("write_verified")}
+
+    def now(self):
+        return datetime.now(self.tz)
+
+    def state(self, key, default=None):
+        return self.store.get_state(self.cam.id, key, default)
+
+    def set_state(self, key, value):
+        self.store.set_state(self.cam.id, key, value)
+
+    def mode(self):
+        # finalize/suspension se guardan en estado; la config define el modo base
+        if self.state("suspended"):
+            return "suspended"
+        if self.state("frozen") and self.cam.operating_mode == "commissioning":
+            return "production"
+        return self.cam.operating_mode
+
+    # -------------------------------------------------------- config vigente
+    def read_current(self, force=False):
+        if not force and time.time() - self.last_read < 300 and self.current:
+            return self.current
+        cache = {}
+        cur = {}
+        for k, p in self.params.items():
+            if p["path"] not in cache:
+                cache[p["path"]] = self.client.get_doc(p["path"])[0]
+            el = isapi.find(cache[p["path"]], p["selector"])
+            cur[k] = None if el is None else (el.text or "").strip()
+        self.current = cur
+        self.current_hash = self.store.save_config(self.cam.id, cur)
+        self.last_read = time.time()
+        return cur
+
+    def save_snapshot(self, tag):
+        try:
+            r = self.client.get("/ISAPI/Streaming/channels/101/picture", timeout=(5, 20))
+        except isapi.IsapiError:
+            return None
+        if r.status_code != 200:
+            return None
+        d = os.path.join(self.dir, "snapshots")
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        p = os.path.join(d, f"{self.now():%Y%m%d-%H%M%S}-{tag}.jpg")
+        with open(p, "wb") as f:
+            f.write(r.content)
+        os.chmod(p, 0o600)
+        return p
+
+    # ----------------------------------------------------------------- events
+    def on_event(self, ev):
+        try:
+            self._on_event(ev)
+        except Exception as e:
+            self.log(f"error procesando evento: {type(e).__name__}: {e}")
+
+    def _on_event(self, ev):
+        dt = datetime.fromtimestamp(ev["received_ts"], self.tz)
+        win = self.cam.window_at(dt)
+        crop, scene = quality.split_images(ev["images"], ev["pictures"])
+        pm = sm = None
+        try:
+            pm = quality.plate_metrics(crop) if crop else None
+        except Exception:
+            pass
+        try:
+            sm = quality.scene_metrics(scene) if scene else None
+        except Exception:
+            pass
+        light = quality.lighting(sm, dt.hour)
+        diag = quality.diagnose(pm)
+        if not ev["plate"]:
+            diag.append("_sin_lectura")
+        validated = None
+        if ev["plate"] and ev["plate"] in self.cam.known_plates:
+            validated = 1
+        # guardar imagenes
+        day = os.path.join(self.dir, "captures", f"{dt:%Y%m%d}")
+        os.makedirs(day, mode=0o700, exist_ok=True)
+        base = f"{dt:%H%M%S}-{ev['plate'] or 'SINTEXTO'}-{int(ev['received_ts'] * 1000) % 100000}"
+        paths = {}
+        for tag, data in (("crop", crop), ("scene", scene)):
+            if data:
+                p = os.path.join(day, f"{base}-{tag}.jpg")
+                with open(p, "wb") as f:
+                    f.write(data)
+                os.chmod(p, 0o600)
+                paths[tag] = os.path.relpath(p, self.dir)
+        exp = self.state("experiment")
+        exp_id = None
+        if exp and ev["received_ts"] >= exp["warm_until"]:
+            exp_id = exp["id"]
+        metrics = dict(pm or {})
+        metrics.update(sm or {})
+        self.store.x(
+            "insert into events (camera, ts, local, weekday, window, slot, lighting,"
+            " direction, lane, plate, confidence, format_ok, validated, config_hash,"
+            " experiment_id, metrics, diag, quality, crop_path, scene_path, event_type,"
+            " plate_type) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            self.cam.id, ev["received_ts"], f"{dt:%Y-%m-%d %H:%M:%S}",
+            dt.strftime("%A").lower(), win.name if win else None, self.cam.slot_at(dt),
+            light, ev["direction"], ev["lane"], ev["plate"], ev["confidence"],
+            int(quality.plate_format_ok(ev["plate"])), validated, self.current_hash,
+            exp_id, json.dumps(metrics), ",".join(diag), quality.quality_score(pm),
+            paths.get("crop"), paths.get("scene"), ev["event_type"], ev["plate_type"])
+        self.set_state("last_event_ts", ev["received_ts"])
+
+    # ---------------------------------------------------------- escritura
+    def apply(self, key, value, actor, exp_id=None):
+        p = self.params[key]
+        # respaldo del documento completo antes de cada cambio
+        try:
+            r = self.client.get(p["path"])
+            if r.status_code == 200:
+                d = os.path.join(self.dir, "docs")
+                os.makedirs(d, mode=0o700, exist_ok=True)
+                fn = os.path.join(d, f"{time.strftime('%Y%m%d-%H%M%S')}-{key.replace('/', '_').replace(':', '_')}.xml")
+                with open(fn, "wb") as f:
+                    f.write(r.content)
+        except isapi.IsapiError:
+            pass
+        try:
+            before, after = self.client.write_value(p["path"], p["selector"], value)
+        except isapi.IsapiError as e:
+            self.store.audit(self.cam.id, key, "?", value, None, actor, exp_id, False, str(e)[:200])
+            raise
+        ok = after == str(value)
+        self.store.audit(self.cam.id, key, before, value, after, actor, exp_id, ok,
+                         "" if ok else "la relectura no coincide")
+        self.read_current(force=True)
+        if not ok:
+            raise isapi.IsapiError(f"{key}: escrito {value} pero se lee {after}")
+        return before
+
+    def restore(self, target, actor):
+        """Lleva la camara a la configuracion target (dict key->valor)."""
+        cur = self.read_current(force=True)
+        diffs = [(k, v) for k, v in target.items()
+                 if k in self.params and v is not None and cur.get(k) != v]
+        for k, v in diffs:
+            self.apply(k, v, actor)
+        if any(self.params[k].get("role") == "zoom" for k, _ in diffs):
+            time.sleep(self._stab("zoom"))
+        return len(diffs)
+
+    def suspend(self, reason):
+        self.log(f"SUSPENDIDO: {reason}")
+        self.set_state("suspended", {"at": time.time(), "reason": reason})
+        exp = self.state("experiment")
+        if exp:
+            self._close_experiment(exp, "error", {"reason": reason})
+        try:
+            win = self.cam.window_at(self.now())
+            _, target = self.store.stable(self.cam.id, win.name if win else DEFAULT_WINDOW)
+            if target is None:
+                _, target = self.store.stable(self.cam.id, DEFAULT_WINDOW)
+            if target:
+                n = self.restore(target, "restauracion-suspension")
+                self.log(f"restaurada config estable ({n} parametros)")
+        except Exception as e:
+            self.log(f"no se pudo restaurar tras suspension: {e}")
+
+    # ------------------------------------------------------------- helpers
+    def _limits(self, key):
+        p = self.params[key]
+        lim = self.cam.limits.get(p.get("role") or "") or self.cam.limits.get(key)
+        return p, lim
+
+    def _stab(self, role):
+        lim = self.cam.limits.get(role)
+        if lim:
+            return lim.stabilization_seconds
+        return 20 if role in ("zoom", "focus") else WARMUP_MIN_S
+
+    def _allowed(self, key):
+        p = self.params[key]
+        return self.cam.may_change(key) or (p.get("role") and self.cam.may_change(p["role"]))
+
+    def next_value(self, key, direction):
+        p, lim = self._limits(key)
+        cur = self.current.get(key)
+        if p["type"] == "enum":
+            opts = p["options"]
+            nums = [num(o) for o in opts]
+            if all(n is not None for n in nums):
+                order = sorted(range(len(opts)), key=lambda i: nums[i])
+            elif set(o.lower() for o in opts) <= {"true", "false", "on", "off", "open", "close"}:
+                order = sorted(range(len(opts)), key=lambda i: opts[i].lower() in ("true", "on", "open"))
+            else:
+                return None  # enum no ordenable: lo maneja el plan exploratorio
+            seq = [opts[i] for i in order]
+            if cur not in seq:
+                return None
+            i = seq.index(cur) + direction
+            if not 0 <= i < len(seq):
+                return None
+            cand = seq[i]
+            if lim and not (lim.minimum <= (num(cand) or 0) <= lim.maximum):
+                return None
+            return cand
+        c = num(cur)
+        if c is None:
+            return None
+        lo, hi = p["min"], p["max"]
+        if lim:
+            lo, hi = max(lo, lim.minimum), min(hi, lim.maximum)
+        step = (hi - lo) * self.cam.default_max_step_fraction
+        if lim:
+            step = min(step, lim.max_step)
+        step = max(1.0, round(step))
+        n = min(max(c + direction * step, lo), hi)
+        if n == c:
+            return None
+        return str(int(n)) if float(n).is_integer() else str(n)
+
+    # --------------------------------------------------------- planificacion
+    def plan(self, win, light):
+        """Elige (key, valor, hipotesis) segun diagnosticos recientes e historial."""
+        rows = self.store.q(
+            "select diag from events where camera=? and config_hash=? and window=?"
+            " and lighting=? order by ts desc limit ?", self.cam.id, self.current_hash,
+            win.name, light, self.cam.baseline_samples)
+        counts = {}
+        for r in rows:
+            for d in filter(None, (r["diag"] or "").split(",")):
+                counts[d] = counts.get(d, 0) + 1
+        n = max(len(rows), 1)
+        problems = sorted(((c / n, d) for d, c in counts.items() if c / n >= 0.2), reverse=True)
+        tried = {}
+        for r in self.store.q(
+                "select param, new_value, status from experiments where camera=? and window=?"
+                " and lighting=? and base_hash=?", self.cam.id, win.name, light, self.current_hash):
+            tried[(r["param"], r["new_value"])] = r["status"]
+        by_role = {}
+        for k, p in self.params.items():
+            if p.get("role") and self._allowed(k):
+                by_role.setdefault(p["role"], []).append(k)
+        for share, prob in problems + [(0, "_sin_lectura")]:
+            for role, direction in MOVES.get(prob, []):
+                for key in by_role.get(role, []):
+                    val = self.next_value(key, direction)
+                    if val is None or (key, val) in tried:
+                        continue
+                    hyp = (f"{prob} en {share:.0%} de las ultimas {len(rows)} capturas "
+                           f"({light}); probar {role} {self.current.get(key)} -> {val}")
+                    return key, val, hyp
+        return None
+
+    # --------------------------------------------------------------- tick
+    def tick(self):
+        mode = self.mode()
+        if mode == "suspended":
+            return
+        dt = self.now()
+        win = self.cam.window_at(dt)
+        try:
+            self.read_current()
+        except isapi.AuthLockout as e:
+            self.set_state("suspended", {"at": time.time(), "reason": str(e)})
+            return
+        except isapi.IsapiError as e:
+            self.log(f"no se pudo leer la config: {e}")
+            return
+        if self.store.stable(self.cam.id, DEFAULT_WINDOW)[0] is None:
+            self.store.set_stable(self.cam.id, DEFAULT_WINDOW, self.current_hash, self.current)
+            self.log(f"config inicial guardada como estable por defecto ({self.current_hash})")
+        if win and time.time() - self.last_snapshot > 600:
+            self.save_snapshot("periodica")
+            self.last_snapshot = time.time()
+        if mode == "observation":
+            return
+        try:
+            if mode == "production":
+                self._tick_production(win)
+            else:
+                self._tick_tuning(win, dt, supervised=(mode == "supervised"))
+        except isapi.AuthLockout as e:
+            self.set_state("suspended", {"at": time.time(), "reason": str(e)})
+        except isapi.IsapiError as e:
+            self.suspend(f"error de comunicacion: {e}")
+
+    def _tick_production(self, win):
+        frozen = self.state("frozen") or {}
+        key = win.name if win and win.name in frozen else DEFAULT_WINDOW
+        target = frozen.get(key) or self.store.stable(self.cam.id, DEFAULT_WINDOW)[1]
+        if target and self.state("applied_window") != key:
+            n = self.restore(target, f"horario:{key}")
+            self.set_state("applied_window", key)
+            self.log(f"horario: aplicada config de {key} ({n} cambios)")
+
+    def _tick_tuning(self, win, dt, supervised):
+        exp = self.state("experiment")
+        if not win:
+            if exp:
+                self._finish(exp, force=True)
+            _, target = self.store.stable(self.cam.id, DEFAULT_WINDOW)
+            if target and self.current_hash != config_hash(target):
+                n = self.restore(target, "fuera-de-ventana")
+                self.log(f"fuera de ventana: restaurada config estable ({n} cambios)")
+            return
+        if exp and exp["window"] != win.name:
+            self._finish(exp, force=True)
+            exp = None
+        st_hash, st_params = self.store.stable(self.cam.id, win.name)
+        if st_hash is None:
+            _, st_params = self.store.stable(self.cam.id, DEFAULT_WINDOW)
+            self.store.set_stable(self.cam.id, win.name, config_hash(st_params), st_params)
+            st_hash = config_hash(st_params)
+        if exp:
+            self._check(exp)
+            return
+        if self.current_hash != st_hash:
+            n = self.restore(st_params, "volver-a-estable")
+            self.log(f"restaurada estable de {win.name} ({n} cambios)")
+            return
+        light = self._dominant_lighting(win)
+        base = self.store.stats(self.cam.id, st_hash, window=win.name, lighting=light,
+                                since=time.time() - 7 * 86400)
+        if base["n"] < self.cam.baseline_samples:
+            return  # recopilando linea base
+        last = self.state("last_change_ts", 0)
+        if time.time() - last < self.cam.change_cooldown_minutes * 60:
+            return
+        today = f"{dt:%Y-%m-%d}"
+        n_today = self.store.one("select count(*) c from experiments where camera=? and day=?",
+                                 self.cam.id, today)["c"]
+        if n_today >= self.cam.max_changes_per_day:
+            return
+        choice = self.plan(win, light)
+        if not choice:
+            return
+        key, val, hyp = choice
+        if supervised:
+            prop = self.state("proposal")
+            if not prop or prop.get("key") != key or prop.get("value") != val:
+                self.set_state("proposal", {"key": key, "value": val, "hypothesis": hyp,
+                                            "window": win.name, "at": time.time()})
+                self.log(f"PROPUESTA (requiere 'tuner.py approve'): {hyp}")
+            if not (self.state("proposal") or {}).get("approved"):
+                return
+            self.set_state("proposal", None)
+        self._start(win, light, key, val, hyp, base, today)
+
+    def _dominant_lighting(self, win):
+        r = self.store.one(
+            "select lighting, count(*) c from (select lighting from events where camera=?"
+            " and window=? order by ts desc limit 15) group by lighting order by c desc limit 1",
+            self.cam.id, win.name)
+        return r["lighting"] if r else "desconocida"
+
+    def _start(self, win, light, key, val, hyp, base, today):
+        role = self.params[key].get("role") or key
+        snap = self.save_snapshot(f"antes-{role}")
+        old = self.current.get(key)
+        exp_id = self.store.x(
+            "insert into experiments (camera, window, slot, lighting, param, role, old_value,"
+            " new_value, hypothesis, base_hash, started_ts, status, day, result)"
+            " values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", self.cam.id, win.name,
+            self.cam.slot_at(self.now()), light, key, role, old, val, hyp,
+            self.current_hash, time.time(), "running", today,
+            json.dumps({"baseline": base, "snapshot_before": snap}))
+        self.apply(key, val, "experimento", exp_id)
+        self.store.x("update experiments set new_hash=? where id=?", self.current_hash, exp_id)
+        self.set_state("experiment", {
+            "id": exp_id, "window": win.name, "lighting": light, "key": key, "role": role,
+            "old": old, "new": val, "base_hash": self.store.one(
+                "select base_hash from experiments where id=?", exp_id)["base_hash"],
+            "new_hash": self.current_hash, "started": time.time(),
+            "warm_until": time.time() + self._stab(role)})
+        self.set_state("last_change_ts", time.time())
+        self.log(f"EXPERIMENTO {exp_id}: {hyp}")
+
+    def _check(self, exp):
+        if self.current_hash != exp["new_hash"]:
+            # alguien cambio la camara a mano o el valor no se mantuvo
+            self._close_experiment(exp, "inconclusive", {"reason": "config modificada externamente"})
+            return
+        if not exp.get("snap_after") and time.time() > exp["warm_until"]:
+            exp["snap_after"] = self.save_snapshot(f"despues-{exp['role']}") or "-"
+            self.set_state("experiment", exp)
+        self._finish(exp)
+
+    def _finish(self, exp, force=False):
+        cam = self.cam
+        new = self.store.stats(cam.id, exp["new_hash"], experiment_id=exp["id"])
+        base = self.store.stats(cam.id, exp["base_hash"], window=exp["window"],
+                                lighting=exp["lighting"], since=time.time() - 7 * 86400)
+        same_light = self.store.one(
+            "select count(*) c from events where experiment_id=? and lighting=?",
+            exp["id"], exp["lighting"])["c"]
+        metric = "fmt_rate"
+        if base["val"] >= 10 and new["val"] >= 10:
+            metric = "accuracy"
+        b, n_ = base[metric] or 0.0, new[metric] or 0.0
+        result = {"metric": metric, "baseline": base, "candidate": new,
+                  "delta": round(n_ - b, 4), "same_lighting_samples": same_light,
+                  "snapshot_after": exp.get("snap_after")}
+        # aborto temprano: caida fuerte
+        if new["n"] >= 10 and n_ < b - cam.auto_rollback_drop:
+            return self._close_experiment(exp, "reverted", dict(result, reason="caida fuerte temprana"))
+        # deteccion perdida tras cambio optico: no llegan eventos
+        if exp["role"] in ("zoom", "focus") and new["n"] == 0:
+            gap = self._expected_gap(exp["window"])
+            if time.time() - exp["warm_until"] > max(600, 4 * gap):
+                return self._close_experiment(exp, "reverted", dict(result, reason="sin eventos tras cambio optico (posible perdida de deteccion)"))
+        if new["n"] < cam.minimum_vehicle_samples and not force:
+            return
+        if new["n"] < cam.minimum_vehicle_samples:
+            return self._close_experiment(exp, "inconclusive", dict(result, reason="muestras insuficientes al cerrar la ventana"))
+        if same_light < 0.7 * new["n"]:
+            return self._close_experiment(exp, "inconclusive", dict(result, reason="cambio la iluminacion durante la prueba"))
+        z = two_prop_z(b, base["n"], n_, new["n"])
+        result["z"] = round(z, 2)
+        dq = (new["q"] or 0) - (base["q"] or 0)
+        result["quality_delta"] = round(dq, 4)
+        if z >= 1.28:
+            return self._close_experiment(exp, "kept", dict(result, reason="mejora significativa de lectura"))
+        if z <= -1.28:
+            return self._close_experiment(exp, "reverted", dict(result, reason="empeora la lectura"))
+        if dq >= 0.05 and n_ - b >= -0.02:
+            return self._close_experiment(exp, "kept", dict(result, reason="misma tasa, mejor calidad de placa"))
+        return self._close_experiment(exp, "inconclusive", dict(result, reason="sin diferencia significativa"))
+
+    def _expected_gap(self, window):
+        r = self.store.one("select count(*) c, max(ts)-min(ts) span from events where camera=?"
+                           " and window=? and ts>?", self.cam.id, window, time.time() - 7 * 86400)
+        if not r or not r["c"] or r["c"] < 2:
+            return 600
+        return r["span"] / (r["c"] - 1)
+
+    def _close_experiment(self, exp, status, result):
+        self.set_state("experiment", None)
+        self.store.x("update experiments set status=?, ended_ts=?, result=json_patch(coalesce(result,'{}'),?)"
+                     " where id=?", status, time.time(), json.dumps(result), exp["id"])
+        self.log(f"EXPERIMENTO {exp['id']} -> {status}: {result.get('reason')}"
+                 f" (delta {result.get('delta')}, n={result.get('candidate', {}).get('n')})")
+        if status == "kept":
+            self.store.set_stable(self.cam.id, exp["window"], exp["new_hash"],
+                                  self.store.config(exp["new_hash"]))
+        else:
+            target = self.store.config(exp["base_hash"])
+            try:
+                if target:
+                    self.restore(target, f"revertir-exp-{exp['id']}")
+            except isapi.IsapiError as e:
+                self.suspend(f"no se pudo revertir experimento {exp['id']}: {e}")
+        self.set_state("last_change_ts", time.time())
+
+
+def two_prop_z(p1, n1, p2, n2):
+    if not n1 or not n2:
+        return 0.0
+    p = (p1 * n1 + p2 * n2) / (n1 + n2)
+    se = math.sqrt(max(p * (1 - p), 1e-9) * (1 / n1 + 1 / n2))
+    return (p2 - p1) / se
