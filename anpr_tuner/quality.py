@@ -139,7 +139,11 @@ def split_images(images, pictures):
         elif "vehicle" in n or "detection" in n or "scene" in n:
             scene = data
     if crop is None or scene is None:
-        by_size = sorted(images.values(), key=len)
-        crop = crop or (by_size[0] if len(by_size) > 1 else None)
-        scene = scene or by_size[-1]
+        rest = sorted((d for d in images.values() if d is not crop and d is not scene), key=len)
+        if crop is None and scene is None:
+            crop = rest.pop(0) if len(rest) > 1 else None
+        if scene is None and rest:
+            scene = rest[-1]
+    # sin foto completa la escena queda vacia: medir la luz sobre el recorte
+    # de la placa (que con IR siempre brilla) clasificaria mal la iluminacion
     return crop, scene

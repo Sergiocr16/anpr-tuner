@@ -154,6 +154,20 @@ class TestQuality(unittest.TestCase):
         self.assertFalse(quality.plate_format_ok("A1"))
 
 
+class TestSplitImages(unittest.TestCase):
+    def test_only_plate_crop(self):
+        crop = jpeg(144, 96)
+        c, sc = quality.split_images({'attachment; filename="licensePlatePicture.jpg"': crop}, [])
+        self.assertIs(c, crop)
+        self.assertIsNone(sc)  # la luz no se mide sobre la placa
+
+    def test_crop_and_scene(self):
+        crop, scene = jpeg(144, 96), jpeg(800, 600, 90, False)
+        c, sc = quality.split_images({"img0": scene, "img1": crop}, [])
+        self.assertIs(c, crop)
+        self.assertIs(sc, scene)
+
+
 class TestEngine(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -244,6 +258,25 @@ cameras:
         self.assertEqual(os.stat(p).st_mode & 0o777, 0o600)
         self.assertTrue(C.HOST_RE.match("192.168.68.100"))
         self.assertFalse(C.HOST_RE.match("1.2.3.4/../x"))
+
+    def test_retention(self):
+        exp = self.start_experiment()
+        self.feed(5, lambda i: True)
+        old = time.time() - 40 * 86400
+        self.store.x("update events set ts=?", old)  # todo "viejo"
+        crops = [r["crop_path"] for r in self.store.q("select crop_path from events")]
+        self.assertTrue(all(os.path.exists(os.path.join(self.ag.dir, c)) for c in crops))
+        self.ag.cleanup()
+        left = [r["crop_path"] for r in self.store.q(
+            "select crop_path from events where crop_path is not null")]
+        # quedan los del experimento y el mejor de la linea base; el resto se borra
+        self.assertLess(len(left), len(crops))
+        self.assertTrue(self.store.one("select count(*) c from events where experiment_id=?"
+                                       " and crop_path is not null", exp["id"])["c"] > 0)
+        for c in set(crops) - set(left):
+            self.assertFalse(os.path.exists(os.path.join(self.ag.dir, c)))
+        self.assertFalse(any(f.endswith("-scene.jpg") for _, _, fs in
+                             os.walk(os.path.join(self.ag.dir, "captures")) for f in fs))
 
     def test_no_session_no_experiment(self):
         self.store.end_session("cam1", "stopped")

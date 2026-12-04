@@ -32,6 +32,7 @@ from . import discovery, isapi, quality
 from .store import config_hash
 
 DEFAULT_WINDOW = "__default__"
+MIN_FREE_BYTES = 1 << 30  # con menos de 1 GB libre no se guardan fotos
 WARMUP_MIN_S = 20
 
 
@@ -164,6 +165,81 @@ class Agent:
                 n += 1
         return n
 
+    def _disk_ok(self):
+        try:
+            st = os.statvfs(self.dir)
+        except OSError:
+            return False
+        ok = st.f_bavail * st.f_frsize >= MIN_FREE_BYTES
+        if not ok and time.time() - getattr(self, "_disk_warned", 0) > 3600:
+            self._disk_warned = time.time()
+            self.log("poco espacio en disco: no se guardan fotos (se sigue midiendo)")
+        return ok
+
+    def cleanup(self, days=None):
+        """Retencion: borra recortes y capturas periodicas de mas de N dias.
+        Conserva los recortes de eventos medidos en un experimento y el mejor
+        recorte de cada config en cada bloque (los que muestra el panel)."""
+        days = self.s.retention_days if days is None else days
+        cutoff = time.time() - days * 86400
+        keep = {r["crop_path"] for r in self.store.q(
+            "select crop_path from events where camera=? and crop_path is not null"
+            " and experiment_id is not null", self.cam.id)}
+        best = {}
+        for r in self.store.q(
+                "select config_hash, window, crop_path, format_ok, quality from events"
+                " where camera=? and crop_path is not null", self.cam.id):
+            k = (r["config_hash"], r["window"])
+            score = (r["format_ok"] or 0, r["quality"] or 0)
+            if k not in best or score > best[k][0]:
+                best[k] = (score, r["crop_path"])
+        keep |= {p for _, p in best.values()}
+        removed = 0
+        for r in self.store.q("select id, crop_path from events where camera=? and ts<?"
+                              " and crop_path is not null", self.cam.id, cutoff):
+            if r["crop_path"] in keep:
+                continue
+            try:
+                os.remove(os.path.join(self.dir, r["crop_path"]))
+            except FileNotFoundError:
+                pass
+            self.store.x("update events set crop_path=null, scene_path=null where id=?", r["id"])
+            removed += 1
+        for sub in ("snapshots", "captures"):
+            d = os.path.join(self.dir, sub)
+            for root, dirs, files in os.walk(d, topdown=False):
+                for fn in files:
+                    p = os.path.join(root, fn)
+                    rel = os.path.relpath(p, self.dir)
+                    if sub == "snapshots" and os.path.getmtime(p) < cutoff:
+                        os.remove(p)
+                        removed += 1
+                    elif sub == "captures" and fn.endswith("-scene.jpg"):
+                        os.remove(p)  # escenas de versiones anteriores
+                        removed += 1
+                if root != d and not os.listdir(root):
+                    os.rmdir(root)
+        self.store.x("update events set scene_path=null where camera=? and scene_path is not null",
+                     self.cam.id)
+        self.set_state("last_cleanup", time.time())
+        if removed:
+            self.log(f"retencion ({days} dias): {removed} fotos borradas")
+        return removed
+
+    def _event_snapshot(self):
+        """Foto completa cuando el evento solo trae el recorte de la placa (este
+        firmware anuncia 2 fotos y envia 1). Solo lectura; se usa el cliente del
+        hilo de eventos (este metodo corre en ese hilo) para no compartir la
+        sesion HTTP con el ciclo principal."""
+        cl = self.stream.client if self.stream else None
+        if cl is None:
+            return None
+        try:
+            r = cl.get("/ISAPI/Streaming/channels/101/picture", timeout=(3, 6))
+        except isapi.IsapiError:
+            return None
+        return r.content if r.status_code == 200 and r.content[:3] == b"\xff\xd8\xff" else None
+
     def save_snapshot(self, tag):
         try:
             r = self.client.get("/ISAPI/Streaming/channels/101/picture", timeout=(5, 20))
@@ -190,6 +266,10 @@ class Agent:
         dt = datetime.fromtimestamp(ev["received_ts"], self.tz)
         win = self.cam.window_at(dt)
         crop, scene = quality.split_images(ev["images"], ev["pictures"])
+        scene_src = "evento" if scene else None
+        if scene is None and crop is not None:
+            scene = self._event_snapshot()
+            scene_src = "captura" if scene else None
         pm = sm = None
         try:
             pm = quality.plate_metrics(crop) if crop else None
@@ -206,24 +286,26 @@ class Agent:
         validated = None
         if ev["plate"] and ev["plate"] in self.cam.known_plates:
             validated = 1
-        # guardar imagenes
-        day = os.path.join(self.dir, "captures", f"{dt:%Y%m%d}")
-        os.makedirs(day, mode=0o700, exist_ok=True)
-        base = f"{dt:%H%M%S}-{ev['plate'] or 'SINTEXTO'}-{int(ev['received_ts'] * 1000) % 100000}"
+        # solo se guarda el recorte de la placa (lo que muestra el panel); la
+        # escena se mide y se descarta. Sin espacio no se guarda nada.
         paths = {}
-        for tag, data in (("crop", crop), ("scene", scene)):
-            if data:
-                p = os.path.join(day, f"{base}-{tag}.jpg")
-                with open(p, "wb") as f:
-                    f.write(data)
-                os.chmod(p, 0o600)
-                paths[tag] = os.path.relpath(p, self.dir)
+        if crop and self._disk_ok():
+            day = os.path.join(self.dir, "captures", f"{dt:%Y%m%d}")
+            os.makedirs(day, mode=0o700, exist_ok=True)
+            base = f"{dt:%H%M%S}-{ev['plate'] or 'SINTEXTO'}-{int(ev['received_ts'] * 1000) % 100000}"
+            p = os.path.join(day, f"{base}-crop.jpg")
+            with open(p, "wb") as f:
+                f.write(crop)
+            os.chmod(p, 0o600)
+            paths["crop"] = os.path.relpath(p, self.dir)
         exp = self.state("experiment")
         exp_id = None
         if exp and ev["received_ts"] >= exp["warm_until"]:
             exp_id = exp["id"]
         metrics = dict(pm or {})
         metrics.update(sm or {})
+        if scene_src:
+            metrics["scene_src"] = scene_src
         self.store.x(
             "insert into events (camera, ts, local, weekday, window, slot, lighting,"
             " direction, lane, plate, confidence, format_ok, validated, config_hash,"
@@ -429,6 +511,11 @@ class Agent:
         if win and time.time() - self.last_snapshot > 600:
             self.save_snapshot("periodica")
             self.last_snapshot = time.time()
+        if time.time() - self.state("last_cleanup", 0) > 86400:
+            try:
+                self.cleanup()
+            except Exception as e:
+                self.log(f"error en retencion: {type(e).__name__}: {e}")
         if mode == "observation":
             return
         self._scene_tasks()
