@@ -399,12 +399,10 @@ def camera_html(store, cam, params_meta, status, view):
 def render(store, cams_meta, view="todo"):
     """cams_meta: lista de (cam, params_meta, status_dict)."""
     body = "".join(camera_html(store, c, pm, st, view) for c, pm, st in cams_meta)
-    who = " · ".join(esc(c.id) for c, _, _ in cams_meta)
     return (f"<!DOCTYPE html><html lang=es><head><meta charset=utf-8>"
             f"<meta name=viewport content='width=device-width,initial-scale=1'>"
             f"<meta http-equiv=refresh content=120><title>Afinado ANPR · Aditum</title>"
             f"<style>{CSS}</style></head><body>"
             f"<header class=appbar><div class=appbar-inner><img src='/static/aditum-logo.png' alt='Aditum'>"
-            f"<span class=sep></span><span class=tag>ANPR · Afinado de imagen</span><span class=spacer></span>"
-            f"<span class=who>{who}</span></div></header>"
+            f"<span class=sep></span><span class=tag>ANPR · Afinado de imagen</span></div></header>"
             f"<main class=wrap>{body}</main><script>{JS}</script></body></html>")

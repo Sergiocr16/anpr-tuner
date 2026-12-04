@@ -1,0 +1,126 @@
+# CLAUDE.md — anpr-tuner
+
+Afinado autónomo de la imagen de cámaras **Hikvision ANPR** para maximizar la
+lectura **correcta** de placas. Habla directo con la cámara por **ISAPI**. Es
+un proyecto **independiente de aditum-gate**: no lee su base, no usa su API ni
+su nginx, y no se integra con él. Solo copia el estilo visual de su panel
+`/admin`.
+
+## Regla de oro: no tocar el control de acceso
+
+La cámara puede abrir la aguja sola (allowlist → linkage → salida de alarma).
+El optimizador **solo** cambia parámetros de imagen. Prohibido en cualquier
+modo, y bloqueado en el código por `isapi.FORBIDDEN_WRITE`:
+
+- relé y salidas de alarma, triggers, linkage, eventos, barrera;
+- listas de placas (`licensePlateAuditData`, allow/block list);
+- usuarios, contraseñas, certificados, red, hora/NTP;
+- firmware, reinicio, reset de fábrica, import/export de configuración.
+
+Si hace falta algo de eso, es una tarea aparte con autorización explícita del
+usuario, nunca un experimento. **Nunca** activar el relé para probar.
+
+## Reglas del proyecto
+
+- **No inventar endpoints, XML ni parámetros.** Un parámetro existe para el
+  motor solo si la cámara lo devuelve en un documento de valores **y** declara
+  su rango u opciones en el de capacidades (`discovery.derive_params`). Además
+  necesita `write_verified` (cambiar → releer → restaurar → releer). Que un
+  endpoint exista en otro modelo Hikvision no prueba nada.
+- **Escritura = PUT del documento completo a una ruta registrada** en
+  `verified_params.json`. El cliente ISAPI no tiene POST ni DELETE de
+  escritura. Una ruta nueva se agrega por descubrimiento, no a mano en el código.
+- **Bloqueo de usuario Hikvision:** dos `401` seguidos escriben
+  `data/<cam>/AUTH_LOCK` y todo se detiene hasta `tuner.py unlock`. No agregar
+  reintentos de autenticación. El formulario del panel hace **una sola**
+  consulta de prueba por envío.
+- **Un parámetro por experimento.** La línea base y la prueba se comparan en
+  el mismo bloque y con la misma iluminación. La métrica es la tasa de texto
+  con formato de placa CR, o la precisión si hay ≥10 validaciones por lado.
+  La confianza que reporta la cámara **no** decide nada. Que haya texto no
+  quiere decir que la lectura sea correcta.
+- **Ante una duda, revertir.** Un resultado inconcluso vuelve a la
+  configuración estable. Un error de comunicación al escribir suspende el
+  afinado y restaura la configuración.
+- **Credenciales solo en `.env`** (600, gitignoreado), nunca en logs, HTML,
+  commits ni mensajes. **Placas e imágenes solo en `data/`** (700,
+  gitignoreado): son datos personales y no salen a servicios externos.
+- Código y comentarios en **español**, sin tildes en los comentarios de
+  Python. Los textos del panel sí llevan tildes. Sin dependencias fuera de
+  los paquetes Debian `python3-requests python3-yaml python3-numpy
+  python3-pil`. Corre en una Raspberry Pi: soluciones simples, sin frameworks.
+
+## Arquitectura
+
+Un solo proceso: `tuner.py run --serve`.
+
+| Módulo | Qué hace |
+|---|---|
+| `tuner.py` | CLI y servidor del panel (`PanelHandler`, `start_panel`, `connect_camera`) |
+| `anpr_tuner/config.py` | `cameras.yaml` (bloques, modos, límites, `session_hours`) y `.env` |
+| `anpr_tuner/isapi.py` | Cliente digest, lista negra de escritura, candado de 401, set_credentials en caliente |
+| `anpr_tuner/discovery.py` | Descubrimiento solo lectura, respaldo `configurationData`, `verify_writes` |
+| `anpr_tuner/events.py` | `alertStream` (multipart, una conexión, reconexión con espera creciente) |
+| `anpr_tuner/quality.py` | Métricas de placa y escena (estimaciones), diagnósticos A–F, formato CR |
+| `anpr_tuner/engine.py` | `Agent`: ciclo observar → medir → cambiar → comparar → conservar/revertir |
+| `anpr_tuner/store.py` | SQLite: events, configs, experiments, changes, stable, sessions, state |
+| `anpr_tuner/report.py` | Panel HTML por bloque y por día (estilo aditum-gate), generado en cada request |
+
+Flujo:
+
+- El hilo de `AlertStream` entrega eventos a `Agent.on_event`.
+- El hilo principal llama `Agent.tick()` cada 15 s.
+- El panel corre en un hilo del mismo proceso y comparte el `Store`.
+
+### Pruebas (sesiones)
+
+- Una prueba se inicia desde el panel (`POST /api/prueba/iniciar`). El panel
+  pide IP, usuario y contraseña, hace una consulta a `deviceInfo` y, si
+  responde, guarda los datos en `.env`. Dura `session_hours` (24) y recorre
+  los 9 bloques de `tuning_windows`.
+- **Sin prueba activa el motor no experimenta:** restaura `__default__` (la
+  configuración inicial) y solo observa.
+- `stable[<bloque>]` persiste entre pruebas. El Día 2 parte de lo mejor del Día 1.
+- Eventos y experimentos llevan `session_id`. El panel filtra por día o
+  muestra todo.
+
+### Panel
+
+- `127.0.0.1:8090` con autenticación básica (`PANEL_USER`/`PANEL_PASS`).
+- Solo sirve `/`, `/static/aditum-logo.png` y JPG de `captures/` y `snapshots/`.
+  Nunca `tuner.db`, XML, respaldos, el log ni `.env`.
+- Los POST exigen la cabecera `X-Requested-With: anpr-tuner` (protección CSRF).
+- Para verlo de forma remota se usa un mapeo TCP **aparte** de RemoteIoT hacia
+  el 8090. No tocar el servicio HTTP de RemoteIoT ni el nginx de aditum-gate:
+  el self-update de aditum-gate reescribe ese nginx.
+
+## Operación en la Pi
+
+```bash
+cd ~/anpr-tuner
+(setsid nohup python3 -I tuner.py run --serve --bind 127.0.0.1 --port 8090 >> data/run.out 2>&1 < /dev/null &)
+kill $(pgrep -f "^python3 -I tuner.py run")   # detener (el ^ evita matar el propio shell)
+tail -f data/run.out
+```
+
+Sin sudo no hay arranque automático tras un reinicio. Con sudo: `deploy/anpr-tuner.service`.
+
+## Verificación antes de dar algo por terminado
+
+```bash
+python3 -m py_compile tuner.py anpr_tuner/*.py
+python3 -m unittest discover -s tests      # sin red; incluye endpoints HTTP del panel
+```
+
+Los tests sandboxean `data/` y `.env` en directorios temporales. **Nunca**
+probar contra la `data/` ni el `.env` reales.
+
+## Pendiente de verificar contra la cámara real
+
+- Formato de `alertStream` en este firmware: revisar `data/<cam>/raw_events/`
+  con los primeros eventos.
+- Zoom y enfoque motorizados: se sondean `PTZCtrl/.../zoomFocus` e
+  `Image/.../focusConfiguration`. Confirmar cuál responde.
+- `verify-writes` todavía es manual: hasta correrlo, una prueba solo mide.
+- Región de captura, dirección del carril y tamaño de placa (polígonos): no
+  implementado. El motor solo ajusta parámetros escalares.
