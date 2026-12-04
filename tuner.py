@@ -49,9 +49,18 @@ def log(msg):
             f.write(line + "\n")
 
 
+def set_local_tz(offset_hours):
+    """Hora local del proceso = la de cameras.yaml (la Pi puede estar en UTC).
+    Afecta logs, panel y nombres de archivo; el motor ya usa su propia zona."""
+    m = int(round(-offset_hours * 60))  # POSIX: positivo al oeste de Greenwich
+    os.environ["TZ"] = f"LOC{'-' if m < 0 else ''}{abs(m) // 60}:{abs(m) % 60:02d}"
+    time.tzset()
+
+
 def setup(args):
     global LOG
     s = C.load(args.config)
+    set_local_tz(s.utc_offset_hours)
     os.makedirs(s.data_dir, mode=0o700, exist_ok=True)
     LOG = os.path.join(s.data_dir, "tuner.log")
     env = C.read_env(args.env) if os.path.exists(args.env) else {}

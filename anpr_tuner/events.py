@@ -138,6 +138,7 @@ class AlertStream(threading.Thread):
         self.connected = False
         self.error = None
         self._raw_saved = len(os.listdir(raw_dir)) if os.path.isdir(raw_dir) else 0
+        self._parts_noted = 0
 
     def _save_raw(self, h, body):
         if self._raw_saved >= RAW_KEEP * 3:
@@ -150,6 +151,21 @@ class AlertStream(threading.Thread):
             f.write(body)
         os.chmod(p, 0o600)
         self._raw_saved += 1
+
+    def _note_part(self, h, body):
+        """Diagnostico sin datos personales: tipo y tamano de las partes que no
+        son eventos ANPR (primeras 200), para entender el formato del firmware."""
+        if self._parts_noted >= 200:
+            return
+        self._parts_noted += 1
+        os.makedirs(self.raw_dir, mode=0o700, exist_ok=True)
+        root = ""
+        if body[:1] == b"<":
+            m = re.search(rb"<eventType>([^<]{0,40})<", body)
+            root = m.group(1).decode("latin-1") if m else "xml"
+        with open(os.path.join(self.raw_dir, "partes.log"), "a") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {h.get('content-type', '-')!r} "
+                    f"{len(body)} bytes {root}\n")
 
     def run(self):
         backoff = 5
@@ -166,6 +182,8 @@ class AlertStream(threading.Thread):
                     if self.stop_flag.is_set():
                         break
                     ct = h.get("content-type", "")
+                    if "image" not in ct and body[:3] == b"\xff\xd8\xff":
+                        ct = "image/jpeg"  # JPG con otro Content-Type
                     # los latidos periodicos de la camara sirven para cerrar
                     # el evento pendiente aunque no llegue otro vehiculo
                     if (pending is not None and "image" not in ct
@@ -182,6 +200,7 @@ class AlertStream(threading.Thread):
                         continue
                     ev = parse_event(body, ct)
                     if ev is None:
+                        self._note_part(h, body)
                         continue  # latidos (videoloss), otros eventos
                     if pending is not None:
                         self.on_event(pending)
