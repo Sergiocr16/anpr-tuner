@@ -162,11 +162,16 @@ dialog[open]{animation:dlg-in .16s ease-out}
 .db-dot{position:absolute;top:11px;width:12px;height:12px;border-radius:50%;transform:translate(-50%,-50%);display:inline-block}
 .db-dot.ini{background:#fff;border:2px solid #5490d8}
 .db-dot.best{background:#0d5fae;box-shadow:0 0 0 2px #fff}
-.db-empty{font-size:12px;color:var(--mut-2);line-height:22px}
+.db-name small{display:block;font-size:11.5px;font-weight:500;color:var(--mut-2)}
+.db-few .db-track,.db-few .db-val{opacity:.55}
+.db-off .db-name{color:var(--mut-2);font-weight:500}
+.db-wait{grid-column:2/-1;font-size:12.5px;color:var(--mut-2);padding:2px 6px}
+.db-none{display:flex;flex-direction:column;gap:4px;margin-top:16px;padding:18px 20px;border:1px dashed var(--line-2);border-radius:var(--radius-sm);background:var(--bg);font-size:14px;color:var(--txt)}
+.db-none span{color:var(--mut);font-size:13.5px}
 .db-val{font-size:13px;color:var(--txt);font-variant-numeric:tabular-nums}
 .db-val .ok{color:var(--ok);font-weight:600}.db-val .bad{color:var(--err);font-weight:600}.db-val .same{color:var(--mut)}
 .t-sub .ok{color:var(--ok);font-weight:600}.t-sub .bad{color:var(--err);font-weight:600}
-@media (max-width:640px){.db-axis,.db-row{grid-template-columns:92px minmax(0,1fr);gap:10px}.db-val{grid-column:2}.db-axis>span:last-child{display:none}.hero-num{font-size:28px}}
+@media (max-width:640px){.db-axis,.db-row{grid-template-columns:92px minmax(0,1fr);gap:10px}.db-val{grid-column:2}.db-wait{grid-column:2}.db-axis>span:last-child{display:none}.hero-num{font-size:28px}}
 .dlg-title{margin:0 0 8px;font-size:18px;font-weight:700;color:var(--ink);text-transform:none;letter-spacing:-.01em}
 .dlg-text{margin:0;font-size:14.5px;line-height:1.5;color:var(--txt);white-space:pre-line}
 dialog.dlg-ok .dlg-title{color:var(--ok)}dialog.dlg-bad .dlg-title{color:var(--err)}
@@ -466,46 +471,55 @@ def block_html(cam, w, data):
     return "".join(h)
 
 
-def summary_html(blocks):
+def summary_html(blocks, min_n=30):
     """Resumen de mejora: tasa de placas leidas inicial vs mejor por bloque
-    (dumbbell: aro = inicial, punto = mejor) y total ponderado por vehiculos."""
-    rows, ti, tb, ni, nb = [], 0.0, 0.0, 0, 0
+    (dumbbell: aro = inicial, punto = mejor) y total ponderado por vehiculos.
+    Con menos de min_n vehiculos el dato se marca como "pocos datos"."""
+    head = ("<section class=card><h2>Resumen de mejora</h2>"
+            "<p class=sub>Placas leídas con formato válido: configuración inicial contra la mejor "
+            "encontrada en cada bloque.</p>")
+    if not any(d["n_events"] and d["init"]["rate"] is not None for _, d in blocks):
+        return (head + "<div class=db-none><b>Todavía no hay vehículos medidos.</b>"
+                "<span>El resumen se llena a medida que avanza la prueba: cada bloque necesita "
+                f"al menos {min_n} vehículos para un resultado confiable.</span></div></section>")
+    rows, ti, tb, ni, nb, total = [], 0.0, 0.0, 0, 0, 0
     for w, d in blocks:
         ini, best = d["init"], d["best"]
         name = BLOCK_NAMES.get(w.name, w.name.replace("_", " ").capitalize())
         if not d["n_events"] or ini["rate"] is None:
-            rows.append(f"<div class=db-row><div class=db-name>{esc(name)}</div>"
-                        f"<div class=db-track><span class=db-empty>sin vehículos</span></div>"
-                        f"<div class=db-val>—</div></div>")
+            rows.append(f"<div class='db-row db-off'><div class=db-name>{esc(name)}</div>"
+                        f"<div class=db-wait>Sin vehículos todavía</div></div>")
             continue
         a, b = ini["rate"], best["rate"] if best["rate"] is not None else ini["rate"]
+        n = d["n_events"]
+        total += n
         ti += a * ini["n"]; ni += ini["n"]
         tb += b * (best["n"] or ini["n"]); nb += best["n"] or ini["n"]
         lo, hi = min(a, b) * 100, max(a, b) * 100
         delta = (b - a) * 100
         dcls = "ok" if delta > 0.5 else ("bad" if delta < -0.5 else "same")
+        few = n < min_n
         tip = (f"{name}: inicial {a * 100:.0f}% ({ini['n']} veh.) → mejor {b * 100:.0f}% "
-               f"({best['n']} veh.)")
+               f"({best['n']} veh.)" + (" · pocos datos" if few else ""))
         rows.append(
-            f"<div class=db-row title='{esc(tip)}'><div class=db-name>{esc(name)}</div>"
+            f"<div class='db-row{' db-few' if few else ''}' title='{esc(tip)}'><div class=db-name>{esc(name)}"
+            f"<small>{n} veh.{' · pocos datos' if few else ''}</small></div>"
             f"<div class=db-track><span class=db-line style='left:{lo:.1f}%;width:{hi - lo:.1f}%'></span>"
             f"<span class='db-dot ini' style='left:{a * 100:.1f}%'></span>"
             f"<span class='db-dot best' style='left:{b * 100:.1f}%'></span></div>"
             f"<div class=db-val>{a * 100:.0f}% → <b>{b * 100:.0f}%</b> "
             f"<span class={dcls}>{delta:+.0f} pts</span></div></div>")
-    if ni:
-        ta, tbb = ti / ni * 100, tb / nb * 100
-        d = tbb - ta
-        hero = (f"<div class=hero><div><div class=t-label>Placas leídas, todo el día</div>"
-                f"<div class=hero-num>{ta:.0f}% <span class=arrow>→</span> <b>{tbb:.0f}%</b></div>"
-                f"<div class=t-sub>ponderado por vehículos de cada bloque · "
-                f"<span class={'ok' if d > 0.5 else ('bad' if d < -0.5 else 'same')}>{d:+.0f} puntos</span>"
-                f"</div></div></div>")
-    else:
-        hero = "<p class=empty>Todavía no hay vehículos medidos en la prueba seleccionada.</p>"
-    return ("<section class=card><h2>Resumen de mejora</h2>"
-            "<p class=sub>Placas leídas con formato válido: configuración inicial contra la mejor "
-            "encontrada en cada bloque.</p>" + hero +
+    ta, tbb = ti / ni * 100, tb / nb * 100
+    dd = tbb - ta
+    few_total = total < min_n
+    hero = (f"<div class=hero><div><div class=t-label>Placas leídas, todo el día</div>"
+            f"<div class=hero-num>{ta:.0f}% <span class=arrow>→</span> <b>{tbb:.0f}%</b>"
+            + (" <span class='chip warn'>Pocos datos</span>" if few_total else "") + "</div>"
+            f"<div class=t-sub>{total} vehículos, ponderado por bloque · "
+            f"<span class={'ok' if dd > 0.5 else ('bad' if dd < -0.5 else 'same')}>{dd:+.0f} puntos</span>"
+            + (f" · se vuelve confiable con {min_n} o más por bloque" if few_total else "")
+            + "</div></div></div>")
+    return (head + hero +
             "<div class=db-legend><span><i class='db-dot ini'></i>Inicial</span>"
             "<span><i class='db-dot best'></i>Mejor encontrada</span></div>"
             "<div class=db-axis><span></span><div><span>0%</span><span>50%</span><span>100%</span></div><span></span></div>"
@@ -573,7 +587,7 @@ def camera_html(store, cam, params_meta, status, view):
         h.append(f"<a href='?dia={s['id']}' class='{act}'>Día {s['day']}<small>{fmt_ts(s['started_ts'])} · {st}</small></a>")
     h.append("</div>")
     blocks = [(w, block_data(store, cam, w.name, view, params_meta)) for w in cam.windows]
-    h.append(summary_html(blocks))
+    h.append(summary_html(blocks, cam.minimum_vehicle_samples))
     for w, data in blocks:
         h.append(block_html(cam, w, data))
     h.append(scenes_html(store, cam, params_meta))
