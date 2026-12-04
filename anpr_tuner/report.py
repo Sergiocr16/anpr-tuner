@@ -139,7 +139,30 @@ label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bot
 input{width:100%;min-height:44px;border:1px solid var(--line-2);border-radius:var(--radius-sm);padding:0 13px;color:var(--txt);background:#fff;font:15px/1.4 var(--sans)}
 input:focus{outline:none;border-color:var(--pri);box-shadow:0 0 0 3px var(--ring)}
 .msg{margin:10px 0 0;font-size:13.5px;font-weight:600;min-height:1em}
+dialog{border:1px solid var(--line);border-radius:var(--radius);padding:22px 24px 20px;width:min(440px,calc(100vw - 32px));box-shadow:0 24px 60px rgba(13,36,64,.25);color:var(--txt);background:#fff}
+dialog:focus{outline:none}
+dialog::backdrop{background:rgba(13,36,64,.42);backdrop-filter:blur(2px)}
+dialog[open]{animation:dlg-in .16s ease-out}
+@keyframes dlg-in{from{opacity:0;transform:translateY(6px) scale(.98)}to{opacity:1;transform:none}}
+[hidden]{display:none!important}
+.dlg-title{margin:0 0 8px;font-size:18px;font-weight:700;color:var(--ink);text-transform:none;letter-spacing:-.01em}
+.dlg-text{margin:0;font-size:14.5px;line-height:1.5;color:var(--txt);white-space:pre-line}
+dialog.dlg-ok .dlg-title{color:var(--ok)}dialog.dlg-bad .dlg-title{color:var(--err)}
+.dlg-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:20px;flex-wrap:wrap}
+button.ghost{background:#fff;color:var(--txt);border-color:var(--line-2);box-shadow:none}
+button.ghost:hover{background:var(--bg)}
+button.danger-solid{background:var(--err);color:#fff}
+button.danger-solid:hover{background:#a52217}
+.dlg-spin{display:flex;justify-content:center;margin-top:18px}
+.dlg-spin span{width:30px;height:30px;border-radius:50%;border:3px solid var(--pri-50);border-top-color:var(--pri);animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){dialog[open],.dlg-spin span{animation:none}}
 """
+
+DIALOG = ("<dialog id=dlg aria-labelledby=dlg-title><h3 class=dlg-title id=dlg-title></h3>"
+          "<p class=dlg-text></p><div class=dlg-spin hidden><span></span></div>"
+          "<div class=dlg-actions><button type=button class='dlg-cancel ghost'></button>"
+          "<button type=button class=dlg-ok></button></div></dialog>")
 
 JS = """
 async function startTest(ev, cam){
@@ -157,15 +180,67 @@ async function startTest(ev, cam){
   btn.disabled = false;
   return false;
 }
-async function act(url, ask){
-  if (ask && !confirm(ask)) return;
-  document.querySelectorAll('button[data-act]').forEach(b => b.disabled = true);
+// Modal propio (en lugar de alert/confirm del navegador). Devuelve una promesa
+// con true (confirmar) o false (cancelar). busy=true: indicador sin botones.
+function modal(o){
+  return new Promise(res => {
+    const d = document.getElementById('dlg');
+    d.querySelector('.dlg-title').textContent = o.title || '';
+    d.querySelector('.dlg-text').textContent = o.text || '';
+    d.className = o.kind ? 'dlg-' + o.kind : '';
+    const ok = d.querySelector('.dlg-ok'), cancel = d.querySelector('.dlg-cancel');
+    d.querySelector('.dlg-spin').hidden = !o.busy;
+    d.querySelector('.dlg-actions').hidden = !!o.busy;
+    ok.textContent = o.ok || 'Aceptar';
+    ok.classList.toggle('danger-solid', !!o.danger);
+    cancel.hidden = !o.cancel;
+    cancel.textContent = o.cancel || '';
+    const done = v => { d.close(); res(v); };
+    ok.onclick = () => done(true);
+    cancel.onclick = () => done(false);
+    d.oncancel = e => { e.preventDefault(); if (!o.busy) done(false); };
+    if (!d.open) d.showModal();
+    if (!o.busy) (o.cancel ? cancel : ok).focus();
+  });
+}
+async function act(url, ask, okLabel){
+  const cam = new URL(url, location.href).searchParams.get('camara');
+  const danger = /restaur|detener|volver/i.test(url + ' ' + (ask || ''));
+  if (ask && !(await modal({title: 'Confirmar', text: ask, ok: okLabel || 'Sí, continuar',
+                            cancel: 'Cancelar', danger}))) return;
+  let r, t;
   try {
-    const r = await fetch(url, {method:'POST', headers:{'X-Requested-With':'anpr-tuner'}});
-    if (!r.ok) alert('No se pudo: ' + (await r.text()));
-  } catch (e) { alert('Error de conexion'); }
+    r = await fetch(url, {method: 'POST', headers: {'X-Requested-With': 'anpr-tuner'}});
+    t = await r.text();
+  } catch (e) {
+    await modal({title: 'Sin conexión', text: 'No se pudo contactar al panel.', kind: 'bad'});
+    return;
+  }
+  if (!r.ok) { await modal({title: 'No se pudo', text: t, kind: 'bad'}); location.reload(); return; }
+  if (t !== 'Pedido enviado') { location.reload(); return; }
+  modal({title: 'Trabajando…', busy: true,
+         text: 'El motor está ejecutando el pedido en la cámara. Puede tardar hasta un minuto; no cierres esta página.'});
+  const t0 = Date.now();
+  while (Date.now() - t0 < 240000) {
+    await new Promise(z => setTimeout(z, 2000));
+    try {
+      const st = await (await fetch('/api/estado?camara=' + encodeURIComponent(cam))).json();
+      if (!st.pending) {
+        const last = st.last || {ok: true, text: 'Pedido terminado.'};
+        await modal({title: last.ok ? 'Listo' : 'No se pudo', text: last.text, kind: last.ok ? 'ok' : 'bad'});
+        location.reload();
+        return;
+      }
+    } catch (e) {}
+  }
+  await modal({title: 'Sigue en curso', text: 'El pedido tarda más de lo normal. Revisa el panel en unos minutos.'});
   location.reload();
 }
+// recarga periodica sin interrumpir un modal abierto ni un formulario a medio llenar
+setInterval(() => {
+  const a = document.activeElement;
+  if (!document.getElementById('dlg').open && !(a && a.tagName === 'INPUT')) location.reload();
+}, 120000);
 """
 
 
@@ -555,8 +630,8 @@ def render(store, cams_meta, view="todo"):
     body = "".join(camera_html(store, c, pm, st, view) for c, pm, st in cams_meta)
     return (f"<!DOCTYPE html><html lang=es><head><meta charset=utf-8>"
             f"<meta name=viewport content='width=device-width,initial-scale=1'>"
-            f"<meta http-equiv=refresh content=120><title>Afinado ANPR · Aditum</title>"
+            f"<title>Afinado ANPR · Aditum</title>"
             f"<style>{CSS}</style></head><body>"
             f"<header class=appbar><div class=appbar-inner><img src='/static/aditum-logo.png' alt='Aditum'>"
             f"<span class=sep></span><span class=tag>ANPR · Afinado de imagen</span></div></header>"
-            f"<main class=wrap>{body}</main><script>{JS}</script></body></html>")
+            f"<main class=wrap>{body}</main>{DIALOG}<script>{JS}</script></body></html>")

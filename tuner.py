@@ -197,8 +197,10 @@ def cmd_run(a):
                                 ag.log, on_detect=ag.on_detect)
         ag.stream.start()
         agents.append(ag)
+    wake = threading.Event()
     if a.serve:
         srv = start_panel(s, env, store, cams, a.bind, a.port, agents)
+        wake = srv.wake
         threading.Thread(target=srv.serve_forever, daemon=True).start()
     stop = {"flag": False}
     signal.signal(signal.SIGTERM, lambda *_: stop.update(flag=True))
@@ -210,7 +212,8 @@ def cmd_run(a):
                 ag.tick()
             except Exception as e:
                 log(f"[{ag.cam.id}] error en tick: {type(e).__name__}: {e}")
-        time.sleep(15)
+        wake.wait(15)  # un pedido del panel lo despierta antes
+        wake.clear()
     log("deteniendo: cerrando experimentos activos y restaurando configuracion estable")
     for ag in agents:
         exp = ag.state("experiment")
@@ -312,6 +315,19 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
             except Exception as e:
                 log(f"error generando panel: {type(e).__name__}: {e}")
                 return self._send(500, "error generando el panel")
+        if path == "/api/estado":
+            cam_id = (urllib.parse.parse_qs(query).get("camara") or [""])[0]
+            cam = next((c for c in self.server.cams if c.id == cam_id), None)
+            if cam is None:
+                return self._send(404, "camara desconocida")
+            st = self.server.store
+            pending = any(st.get_state(cam.id, k) for k in ("backup_request", "scene_request"))
+            results = [r for r in (st.get_state(cam.id, "backup_result"),
+                                   st.get_state(cam.id, "scene_result")) if r]
+            last = max(results, key=lambda r: r["at"]) if results else None
+            body = {"pending": pending,
+                    "last": {k: last[k] for k in ("at", "ok", "text")} if last else None}
+            return self._send(200, json.dumps(body), "application/json")
         if path == "/static/aditum-logo.png":
             with open(os.path.join(STATIC, "aditum-logo.png"), "rb") as f:
                 return self._send(200, f.read(), "image/png")
@@ -368,6 +384,7 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
                 req["id"] = bid
             store.set_state(cam.id, "backup_request", req)
             log(f"[{cam.id}] pedido de respaldo desde el panel: {req['action']} {req.get('id', '')}")
+            self.server.wake.set()
             return self._send(200, "Pedido enviado")
         if path in ("/api/escenas/aplicar", "/api/escenas/revertir"):
             action = "apply" if path.endswith("aplicar") else "revert"
@@ -377,6 +394,7 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
                 return self._send(409, "Hay una prueba en curso")
             store.set_state(cam.id, "scene_request", {"action": action, "at": time.time()})
             log(f"[{cam.id}] pedido de horario de escenas desde el panel: {action}")
+            self.server.wake.set()
             return self._send(200, "Pedido enviado")
         return self._send(404, "no encontrado")
 
@@ -397,6 +415,7 @@ def start_panel(s, env, store, cams, bind, port, agents=None):
     srv = http.server.ThreadingHTTPServer((bind, port), h)
     srv.expected = f"{user}:{pw}" if user else None
     srv.store, srv.cams = store, cams
+    srv.wake = threading.Event()  # despierta el ciclo del motor ante un pedido
 
     env_path = env.get("__path__")
 

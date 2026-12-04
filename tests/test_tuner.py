@@ -418,6 +418,9 @@ cameras:
             self.assertIn("Detener prueba", page)
             self.assertIn("Típica", page)
             self.assertIn("Peor", page)
+            self.assertNotIn("confirm(", page)
+            self.assertNotIn("alert(", page)
+            self.assertIn("<dialog id=dlg", page)
 
     def test_http_endpoints(self):
         import base64, threading, urllib.request, urllib.error
@@ -444,6 +447,12 @@ cameras:
             self.assertEqual(call("/"), 401)
             self.assertEqual(call("/", headers={"Authorization": auth}), 200)
             self.assertEqual(call("/t.db", headers={"Authorization": auth}), 404)
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/api/estado?camara=cam1",
+                                         headers={"Authorization": auth})
+            with urllib.request.urlopen(req) as r:
+                st = json.loads(r.read())
+            self.assertEqual(st, {"pending": False, "last": None})
+            self.assertEqual(call("/api/estado?camara=x", headers={"Authorization": auth}), 404)
             self.assertEqual(call("/api/prueba/detener?camara=cam1", "POST",
                                   {"Authorization": auth}), 403)  # sin cabecera anti-CSRF
             h = {"Authorization": auth, "X-Requested-With": "anpr-tuner"}
