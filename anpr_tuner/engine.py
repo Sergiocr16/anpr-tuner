@@ -551,6 +551,8 @@ class Agent:
         mode = self.mode()
         if mode == "suspended":
             return
+        if self.state("verify_request"):
+            return self._verify_task()
         dt = self.now()
         win = self.cam.window_at(dt)
         try:
@@ -655,6 +657,46 @@ class Agent:
                 scenes.refresh_info(self)
             except (scenes.SceneError, isapi.IsapiError) as e:
                 self.log(f"no se pudo leer el horario de escenas: {e}")
+
+    def _verify_task(self):
+        """Pedido del panel: verificar escritura de los parametros descubiertos
+        (cambiar -> releer -> restaurar -> releer, con diario por si se corta)."""
+        req = self.state("verify_request")
+        res = {"at": time.time(), "req_at": req["at"], "action": "verify"}
+        if req.get("running"):
+            self.set_state("verify_request", None)
+            self.set_state("verify_result", dict(res, ok=False, text=(
+                "La verificación se interrumpió (reinicio del motor); los valores se restauraron "
+                "al arrancar. Repetirla.")))
+            return
+        self.set_state("verify_request", dict(req, running=True))
+        vp = os.path.join(self.dir, "verified_params.json")
+        try:
+            with open(vp) as f:
+                params = json.load(f)
+            keys = [k for k, p in params.items() if p.get("role")
+                    and (self.cam.may_change(k) or self.cam.may_change(p["role"]))]
+            journal = os.path.join(self.dir, discovery.JOURNAL)
+            discovery.recover(self.client, params, journal, self.log)
+            self.log(f"verificando escritura/restauracion de {len(keys)} parametros")
+            discovery.verify_writes(self.client, params, keys, self.log, journal)
+            with open(vp, "w") as f:
+                json.dump(params, f, indent=1, ensure_ascii=False)
+            os.chmod(vp, 0o600)
+            self.params = self._load_params()
+            for p in self.params.values():
+                self.client.writable_paths.add(p["path"])
+            self.read_current(force=True)
+            n = sum(1 for k in keys if params[k].get("write_verified"))
+            self.log(f"verificados {n}/{len(keys)}")
+            res.update(ok=n > 0, text=(f"Verificados {n} de {len(keys)} parámetros; la cámara quedó como "
+                                       f"estaba." + ("" if n else " Ninguno se pudo cambiar: revisar permisos "
+                                                     "del usuario en la cámara.")))
+        except (isapi.IsapiError, OSError, ValueError) as e:
+            self.log(f"verificacion de parametros: {e}")
+            res.update(ok=False, text=f"No se pudo verificar: {e}")
+        self.set_state("verify_result", res)
+        self.set_state("verify_request", None)
 
     def _tick_production(self, win):
         frozen = self.state("frozen") or {}

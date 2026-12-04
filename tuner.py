@@ -175,7 +175,8 @@ def cmd_run(a):
             e += timedelta(days=1)
         end = e.timestamp()
     agents = []
-    for cam in cams:
+
+    def make_agent(cam):
         c = client_for(s, env, cam)
         journal = os.path.join(s.data_dir, cam.id, discovery.JOURNAL)
         if os.path.exists(journal):
@@ -197,10 +198,24 @@ def cmd_run(a):
                                 ag.log, on_detect=ag.on_detect)
         ag.stream.start()
         agents.append(ag)
+        return ag
+
+    for cam in cams:
+        make_agent(cam)
     wake = threading.Event()
     if a.serve:
         srv = start_panel(s, env, store, cams, a.bind, a.port, agents)
         wake = srv.wake
+
+        def add_camera(cam):
+            """Camara agregada desde el panel: entra al motor sin reiniciar."""
+            nonlocal env
+            env = C.read_env(a.env)
+            env["__path__"] = a.env
+            cams.append(cam)
+            make_agent(cam)
+            log(f"[{cam.id}] camara agregada desde el panel")
+        srv.add_camera, srv.config_path = add_camera, a.config
         threading.Thread(target=srv.serve_forever, daemon=True).start()
     stop = {"flag": False}
     signal.signal(signal.SIGTERM, lambda *_: stop.update(flag=True))
@@ -319,9 +334,11 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
             if cam is None:
                 return self._send(404, "camara desconocida")
             st = self.server.store
-            pending = any(st.get_state(cam.id, k) for k in ("backup_request", "scene_request"))
+            pending = any(st.get_state(cam.id, k) for k in ("backup_request", "scene_request",
+                                                            "verify_request"))
             results = [r for r in (st.get_state(cam.id, "backup_result"),
-                                   st.get_state(cam.id, "scene_result")) if r]
+                                   st.get_state(cam.id, "scene_result"),
+                                   st.get_state(cam.id, "verify_result")) if r]
             last = max(results, key=lambda r: r["at"]) if results else None
             body = {"pending": pending,
                     "last": {k: last[k] for k in ("at", "ok", "text")} if last else None}
@@ -341,11 +358,27 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
         if self.headers.get("X-Requested-With") != "anpr-tuner":
             return self._send(403, "falta cabecera")
         path, _, query = self.path.partition("?")
+        if path == "/api/camara/agregar":
+            return self._add_camera()
         cam_id = (urllib.parse.parse_qs(query).get("camara") or [""])[0]
         cam = next((c for c in self.server.cams if c.id == cam_id), None)
         if cam is None:
             return self._send(404, "camara desconocida")
         store = self.server.store
+        if path == "/api/camara/verificar":
+            if store.get_state(cam.id, "verify_request"):
+                return self._send(409, "Ya hay una verificación en curso")
+            if store.active_session(cam.id):
+                return self._send(409, "Hay una prueba en curso: detenerla antes")
+            if cam.operating_mode not in ("commissioning", "supervised"):
+                return self._send(409, f"La cámara está en modo {cam.operating_mode}")
+            if not os.path.exists(os.path.join(self.directory, cam.id, "verified_params.json")):
+                return self._send(409, "Todavía no se leyó la cámara: revisar que esté en línea y "
+                                       "esperar unos minutos")
+            store.set_state(cam.id, "verify_request", {"at": time.time()})
+            log(f"[{cam.id}] pedido de verificacion de parametros desde el panel")
+            self.server.wake.set()
+            return self._send(200, "Pedido enviado")
         if path == "/api/prueba/iniciar":
             if store.active_session(cam.id):
                 return self._send(409, "Ya hay una prueba en curso")
@@ -425,6 +458,34 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
             return self._send(200, "Pedido enviado")
         return self._send(404, "no encontrado")
 
+    def _add_camera(self):
+        srv = self.server
+        if not getattr(srv, "add_camera", None):
+            return self._send(409, "Solo disponible con el motor corriendo (tuner.py run --serve)")
+        if len(srv.cams) >= 4:
+            return self._send(409, "Máximo 4 cámaras por equipo")
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(min(n, 4096)) or b"{}")
+        except ValueError:
+            return self._send(400, "Datos invalidos")
+        name = str(body.get("name") or "").strip()
+        cid = C.slug(name)
+        with srv.add_lock:
+            try:
+                text = C.add_camera_text(srv.config_path, cid, name)
+                cam = next(c for c in C.load_text(text, srv.config_path).cameras if c.id == cid)
+            except (C.ConfigError, OSError, KeyError, ValueError) as e:
+                return self._send(400, str(e))
+            ok, info = srv.connect_camera(cam, body)  # una sola consulta; guarda en .env
+            if not ok:
+                return self._send(400, info)
+            C.write_camera_text(srv.config_path, text)
+            srv.add_camera(cam)
+        srv.wake.set()
+        return self._send(200, f"Cámara «{name}» agregada ({info}). Se está leyendo su configuración; "
+                               f"después hay que verificar sus parámetros.")
+
     def end_headers(self):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -443,6 +504,7 @@ def start_panel(s, env, store, cams, bind, port, agents=None):
     srv.expected = f"{user}:{pw}" if user else None
     srv.store, srv.cams = store, cams
     srv.wake = threading.Event()  # despierta el ciclo del motor ante un pedido
+    srv.add_lock = threading.Lock()
 
     env_path = env.get("__path__")
 

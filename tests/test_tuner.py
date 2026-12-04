@@ -513,6 +513,74 @@ cameras:
             srv.shutdown()
 
 
+    def test_add_camera_from_panel(self):
+        import threading, urllib.request, urllib.error
+        import tuner
+        cfg = os.path.join(self.tmp, "c.yaml")
+        envp = os.path.join(self.tmp, ".env")
+        with open(envp, "w") as f:
+            f.write("")
+        os.chmod(envp, 0o600)
+        self.assertEqual(C.slug("Salida Principal ñ"), "salida_principal_n")
+        cams = [self.cam]
+        srv = tuner.start_panel(self.s, {"__path__": envp}, self.store, cams, "127.0.0.1", 0)
+        added = []
+        srv.add_camera, srv.config_path = (lambda c: (cams.append(c), added.append(c))), cfg
+        srv.connect_camera = lambda cam, body: (body["host"] == "10.0.0.6", "iDS-TEST")
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        port = srv.server_address[1]
+
+        def post(body):
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/camara/agregar", method="POST",
+                headers={"X-Requested-With": "anpr-tuner", "Content-Type": "application/json"},
+                data=json.dumps(body).encode())
+            try:
+                with urllib.request.urlopen(req) as r:
+                    return r.status, r.read().decode()
+            except urllib.error.HTTPError as e:
+                return e.code, e.read().decode()
+        try:
+            before = open(cfg).read()
+            code, _ = post({"name": "Salida", "host": "10.0.0.9", "user": "a", "password": "b"})
+            self.assertEqual(code, 400)  # no responde: no se guarda nada
+            self.assertEqual(open(cfg).read(), before)
+            self.assertEqual(post({"name": "cam1", "host": "10.0.0.6", "user": "a", "password": "b"})[0], 400)
+            code, txt = post({"name": "Salida", "host": "10.0.0.6", "user": "a", "password": "b"})
+            self.assertEqual(code, 200, txt)
+            s2 = C.load(cfg)
+            self.assertEqual([c.id for c in s2.cameras], ["cam1", "salida"])
+            self.assertEqual(s2.cameras[1].operating_mode, "commissioning")
+            self.assertEqual(added[0].id, "salida")
+            self.assertTrue(os.path.exists(cfg + ".bak"))
+            self.assertEqual(post({"name": "Salida", "host": "10.0.0.6", "user": "a", "password": "b"})[0], 400)
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/") as r:
+                page = r.read().decode()
+            self.assertIn("Agregar cámara", page)
+            self.assertEqual(page.count("Afinado de imagen ANPR"), 2)
+        finally:
+            srv.shutdown()
+
+    def test_verify_from_panel(self):
+        vp = os.path.join(self.s.data_dir, "cam1", "verified_params.json")
+        params = json.load(open(vp))
+        for p in params.values():
+            p["write_verified"] = False
+        with open(vp, "w") as f:
+            json.dump(params, f)
+        ag = Agent(self.s, self.cam, self.store, self.fake, lambda m: None)
+        self.assertEqual(ag.params, {})
+        before = {k: self.fake.read_value(p["path"], p["selector"]) for k, p in params.items()}
+        self.store.set_state("cam1", "verify_request", {"at": time.time()})
+        ag.tick()
+        res = self.store.get_state("cam1", "verify_result")
+        self.assertTrue(res["ok"], res)
+        self.assertIsNone(self.store.get_state("cam1", "verify_request"))
+        self.assertTrue(ag.params)
+        self.assertEqual({k: self.fake.read_value(p["path"], p["selector"]) for k, p in params.items()},
+                         before)  # quedo como estaba
+
+
 SW_PATH = "/ISAPI/Image/channels/1/DisplayParamSwitch"
 SC_PATH = "/ISAPI/Image/channels/1/mountingScenario"
 IM_PATH = "/ISAPI/Image/channels/1"

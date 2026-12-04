@@ -67,6 +67,15 @@ Se cambian en `cameras.yaml` (`tuning_windows`).
 - **Revierte** el cambio si empeora, si la tasa cae fuerte en los primeros 10
   vehículos o si tras un cambio de zoom dejan de llegar eventos.
 
+### Varias cámaras (entrada y salida)
+
+En el panel, **Agregar cámara** (al final de la página) pide nombre, IP,
+usuario y contraseña. Prueba la conexión y la agrega sin reiniciar, con los
+mismos bloques y límites que la primera. Después de unos minutos aparece
+**Verificar parámetros**, que cambia cada parámetro, lo relee y lo deja como
+estaba. Recién entonces una prueba puede ajustar la imagen. Cada cámara tiene
+sus propios datos, pruebas y respaldos.
+
 ### Condominios con poco tránsito
 
 Con menos de 150 vehículos al día (`low_traffic: auto`) el motor pasa a

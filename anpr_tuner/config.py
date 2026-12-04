@@ -280,3 +280,60 @@ def camera_credentials(env, cam):
         raise ConfigError(f"faltan en .env: {missing}")
     out["scheme"] = out["scheme"] or "http"
     return out
+
+
+SLUG_RE = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
+
+
+def slug(name):
+    """'Salida principal' -> 'salida_principal' (id de camara)."""
+    import unicodedata
+    s = unicodedata.normalize("NFKD", str(name)).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"_+", "_", re.sub(r"[^a-z0-9]+", "_", s)).strip("_")[:40]
+
+
+def add_camera_text(path, cid, location):
+    """Texto de cameras.yaml con una camara nueva al final, copiando bloques,
+    grupos de luz, modo y limites de la primera camara (sin zona de carril ni
+    placas conocidas: son de cada camara). Valida el resultado; no escribe."""
+    with open(path) as f:
+        text = f.read()
+    raw = yaml.safe_load(text) or {}
+    cams = raw.get("cameras") or []
+    if not cams:
+        raise ConfigError("cameras.yaml no tiene una camara de referencia")
+    if not SLUG_RE.match(cid or ""):
+        raise ConfigError("Nombre inválido: usar letras y números")
+    if any(c.get("id") == cid for c in cams):
+        raise ConfigError(f"Ya existe una cámara llamada {cid}")
+    if list(raw)[-1] != "cameras":
+        raise ConfigError("cameras.yaml: 'cameras' debe ser la ultima seccion")
+    block = {k: v for k, v in cams[0].items()
+             if k not in ("id", "location", "env_prefix", "lane_x", "known_plates")}
+    block = dict({"id": cid, "location": str(location)[:80]}, **block)
+    dumped = yaml.safe_dump([block], sort_keys=False, allow_unicode=True, default_flow_style=None)
+    new = text.rstrip("\n") + "\n\n  # agregada desde el panel\n" + "".join(
+        "  " + ln + "\n" for ln in dumped.splitlines())
+    return new
+
+
+def write_camera_text(path, text):
+    """Escribe cameras.yaml de forma atomica guardando la version anterior."""
+    import shutil
+    shutil.copy2(path, path + ".bak")
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def load_text(text, path):
+    """Carga una config desde texto (para validar antes de escribir)."""
+    import tempfile
+    d = os.path.dirname(os.path.abspath(path))
+    with tempfile.NamedTemporaryFile("w", dir=d, suffix=".yaml", delete=False) as f:
+        f.write(text)
+    try:
+        return load(f.name)
+    finally:
+        os.remove(f.name)

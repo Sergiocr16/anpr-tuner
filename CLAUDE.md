@@ -122,6 +122,22 @@ python3 -m unittest discover -s tests      # sin red; incluye endpoints HTTP del
 Los tests sandboxean `data/` y `.env` en directorios temporales. **Nunca**
 probar contra la `data/` ni el `.env` reales.
 
+### Varias cámaras (entrada y salida)
+
+- Cada cámara es una entrada en `cameras.yaml`. Tiene su propio prefijo en
+  `.env`, su `data/<id>/`, sus pruebas, sus respaldos y su modo de tránsito. El
+  panel las muestra todas en la misma página.
+- **Agregar cámara** (`POST /api/camara/agregar`, solo con `run --serve`): hace
+  una consulta a `deviceInfo`. Si responde, agrega al final de `cameras.yaml`
+  una copia de la primera cámara (bloques, grupos, límites y modo; sin
+  `lane_x` ni `known_plates`), guarda `cameras.yaml.bak` y la suma al motor en
+  caliente (`srv.add_camera`). Arranca el descubrimiento automático (solo
+  lectura). Máximo 4 cámaras.
+- **Verificar parámetros** (`POST /api/camara/verificar`, `state.verify_request`):
+  el motor corre `discovery.verify_writes` con diario en su `tick` (bloquea el
+  ciclo unos minutos) y recarga `ag.params`. No corre con una prueba en curso.
+- Dos pestañas con IPs distintas **no** sirven: escriben la misma cámara.
+
 ### Modo bajo tránsito (condominios pequeños)
 
 Con 10–40 carros al día, 9 bloques × 30 de base + 30 de prueba nunca se

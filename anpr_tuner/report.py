@@ -141,6 +141,8 @@ button:disabled{opacity:.5;cursor:default}
 .note{background:var(--warn-bg);border:1px solid var(--warn-line);color:#5c3d00;border-radius:12px;padding:12px 14px;font-size:13.5px;margin-top:14px}
 .ok{color:var(--ok)}.bad{color:var(--err)}.warn{color:var(--warn)}
 .start{margin-top:18px}
+.addcam summary{cursor:pointer;font-weight:700;font-size:15px;color:var(--ink)}
+.addcam[open] summary{margin-bottom:4px}
 .fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;align-items:end}
 label{display:block;font-size:12.5px;font-weight:600;color:var(--mut);margin-bottom:6px}
 input{width:100%;min-height:44px;border:1px solid var(--line-2);border-radius:var(--radius-sm);padding:0 13px;color:var(--txt);background:#fff;font:15px/1.4 var(--sans)}
@@ -199,6 +201,22 @@ DIALOG = ("<dialog id=dlg aria-labelledby=dlg-title><h3 class=dlg-title id=dlg-t
           "<button type=button class=dlg-ok></button></div></dialog>")
 
 JS = """
+async function addCamera(ev){
+  ev.preventDefault();
+  const f = ev.target, msg = f.querySelector('.msg'), btn = f.querySelector('button');
+  const body = {name: f.name.value.trim(), host: f.host.value.trim(), user: f.user.value.trim(),
+                password: f.password.value};
+  btn.disabled = true; msg.className = 'msg'; msg.textContent = 'Probando la conexión con la cámara...';
+  try {
+    const r = await fetch('/api/camara/agregar', {method:'POST',
+      headers:{'X-Requested-With':'anpr-tuner','Content-Type':'application/json'}, body: JSON.stringify(body)});
+    const t = await r.text();
+    if (r.ok) { await modal({title: 'Cámara agregada', text: t, kind: 'ok'}); location.reload(); return false; }
+    msg.className = 'msg bad'; msg.textContent = t;
+  } catch (e) { msg.className = 'msg bad'; msg.textContent = 'Sin conexión con el panel'; }
+  btn.disabled = false;
+  return false;
+}
 async function startTest(ev, cam){
   ev.preventDefault();
   const f = ev.target, msg = f.querySelector('.msg'), btn = f.querySelector('button');
@@ -258,9 +276,11 @@ async function act(url, ask, okLabel){
     return;
   }
   modal({title: 'Trabajando…', busy: true,
-         text: 'El motor está ejecutando el pedido en la cámara. Puede tardar hasta un minuto; no cierres esta página.'});
-  const t0 = Date.now();
-  while (Date.now() - t0 < 240000) {
+         text: url.includes('/verificar')
+           ? 'Verificando cada parámetro en la cámara. Puede tardar varios minutos; no cierres esta página.'
+           : 'El motor está ejecutando el pedido en la cámara. Puede tardar hasta un minuto; no cierres esta página.'});
+  const t0 = Date.now(), limit = url.includes('/verificar') ? 1200000 : 240000;
+  while (Date.now() - t0 < limit) {
     await new Promise(z => setTimeout(z, 2000));
     try {
       const st = await (await fetch('/api/estado?camara=' + encodeURIComponent(cam))).json();
@@ -545,6 +565,8 @@ def summary_html(blocks, min_n=30):
 def camera_html(store, cam, params_meta, status, view):
     sess = store.active_session(cam.id)
     sessions = store.sessions(cam.id)
+    if view != "todo" and not any(str(x["id"]) == str(view) for x in sessions):
+        view = "todo"  # el dia elegido es de otra camara
     h = []
     # estado
     chips = []
@@ -604,8 +626,21 @@ def camera_html(store, cam, params_meta, status, view):
                  f"<button type=submit data-act>Iniciar prueba de {_dur(hours)}</button></div>"
                  f"<p class=msg role=status></p></form>")
     if verified == 0:
-        h.append("<div class=note>La cámara todavía no tiene parámetros verificados para escritura: "
-                 "una prueba solo medirá, sin cambiar la configuración.</div>")
+        vres = store.get_state(cam.id, "verify_result")
+        if store.get_state(cam.id, "verify_request"):
+            h.append("<div class=note>Verificando parámetros en la cámara…</div>")
+        elif params_meta:
+            fail = (f"<br><b>Último intento:</b> {esc(vres['text'])}" if vres and not vres.get("ok") else "")
+            h.append(f"<div class=note>La cámara todavía no tiene parámetros verificados: una prueba solo "
+                     f"medirá, sin cambiar la configuración. La verificación cambia cada parámetro a un valor "
+                     f"vecino, lo relee y lo devuelve a como estaba (unos minutos).{fail}"
+                     f"<div style='margin-top:10px'><button type=button data-act onclick=\"act("
+                     f"'/api/camara/verificar?camara={esc(cam.id)}','¿Verificar los parámetros de "
+                     f"{esc(cam.location or cam.id)}? La imagen cambia unos segundos por parámetro y queda "
+                     f"como estaba.','Verificar')\">Verificar parámetros</button></div></div>")
+        else:
+            h.append("<div class=note>Leyendo la configuración de la cámara (solo lectura). Si no avanza, "
+                     "revisar que esté en línea con la IP y los datos de acceso de abajo.</div>")
     h.append("</div>")
     # selector de dia
     h.append("<div class=days>")
@@ -758,9 +793,24 @@ def scenes_html(store, cam, params_meta):
     return "".join(h)
 
 
+ADD_CAMERA = (
+    "<details class='card addcam'><summary>Agregar cámara</summary>"
+    "<form onsubmit=\"return addCamera(event)\" autocomplete=off>"
+    "<p class=t-sub style='font-size:13.5px;margin:8px 0 14px'>Por ejemplo la cámara de salida. Usa los mismos "
+    "bloques y límites que la primera cámara, con sus propios datos, pruebas y respaldos. Se prueba la "
+    "conexión con una sola consulta antes de guardarla.</p><div class=fields>"
+    "<div><label for=ac-name>Nombre</label><input id=ac-name name=name required maxlength=40 "
+    "placeholder='Salida principal'></div>"
+    "<div><label for=ac-ip>IP de la cámara</label><input id=ac-ip name=host required "
+    "placeholder='192.168.1.65' inputmode=decimal></div>"
+    "<div><label for=ac-us>Usuario</label><input id=ac-us name=user required></div>"
+    "<div><label for=ac-pw>Contraseña</label><input id=ac-pw name=password type=password required></div>"
+    "<button type=submit data-act>Agregar</button></div><p class=msg role=status></p></form></details>")
+
+
 def render(store, cams_meta, view="todo"):
     """cams_meta: lista de (cam, params_meta, status_dict)."""
-    body = "".join(camera_html(store, c, pm, st, view) for c, pm, st in cams_meta)
+    body = "".join(camera_html(store, c, pm, st, view) for c, pm, st in cams_meta) + ADD_CAMERA
     return (f"<!DOCTYPE html><html lang=es><head><meta charset=utf-8>"
             f"<meta name=viewport content='width=device-width,initial-scale=1'>"
             f"<title>Afinado ANPR · Aditum</title>"
