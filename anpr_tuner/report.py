@@ -145,6 +145,28 @@ dialog::backdrop{background:rgba(13,36,64,.42);backdrop-filter:blur(2px)}
 dialog[open]{animation:dlg-in .16s ease-out}
 @keyframes dlg-in{from{opacity:0;transform:translateY(6px) scale(.98)}to{opacity:1;transform:none}}
 [hidden]{display:none!important}
+.hero{display:flex;gap:24px;align-items:flex-end;margin:14px 0 6px}
+.hero-num{font-size:34px;font-weight:700;letter-spacing:-.02em;color:var(--ink);line-height:1.15}
+.hero-num b{color:var(--pri)}
+.db-legend{display:flex;gap:18px;font-size:12.5px;color:var(--mut);margin:14px 0 4px}
+.db-legend span{display:inline-flex;align-items:center;gap:7px}
+.db-legend .db-dot{position:static;transform:none}
+.db-axis,.db-row{display:grid;grid-template-columns:150px minmax(0,1fr) 170px;gap:14px;align-items:center;min-width:0}
+.db-axis div{display:flex;justify-content:space-between;font-size:11px;color:var(--mut-2)}
+.db-row{padding:7px 0;border-top:1px solid var(--line)}
+.db-row:hover{background:var(--bg)}
+.db-name{font-size:13.5px;font-weight:600;color:var(--ink)}
+.db-track{position:relative;height:22px;margin:0 6px;border-left:1px solid var(--line);border-right:1px solid var(--line);background:linear-gradient(var(--line),var(--line)) 50% 0/1px 100% no-repeat}
+.db-axis div{margin:0 6px}
+.db-line{position:absolute;top:10px;height:2px;background:var(--line-2)}
+.db-dot{position:absolute;top:11px;width:12px;height:12px;border-radius:50%;transform:translate(-50%,-50%);display:inline-block}
+.db-dot.ini{background:#fff;border:2px solid #5490d8}
+.db-dot.best{background:#0d5fae;box-shadow:0 0 0 2px #fff}
+.db-empty{font-size:12px;color:var(--mut-2);line-height:22px}
+.db-val{font-size:13px;color:var(--txt);font-variant-numeric:tabular-nums}
+.db-val .ok{color:var(--ok);font-weight:600}.db-val .bad{color:var(--err);font-weight:600}.db-val .same{color:var(--mut)}
+.t-sub .ok{color:var(--ok);font-weight:600}.t-sub .bad{color:var(--err);font-weight:600}
+@media (max-width:640px){.db-axis,.db-row{grid-template-columns:92px minmax(0,1fr);gap:10px}.db-val{grid-column:2}.db-axis>span:last-child{display:none}.hero-num{font-size:28px}}
 .dlg-title{margin:0 0 8px;font-size:18px;font-weight:700;color:var(--ink);text-transform:none;letter-spacing:-.01em}
 .dlg-text{margin:0;font-size:14.5px;line-height:1.5;color:var(--txt);white-space:pre-line}
 dialog.dlg-ok .dlg-title{color:var(--ok)}dialog.dlg-bad .dlg-title{color:var(--err)}
@@ -444,6 +466,52 @@ def block_html(cam, w, data):
     return "".join(h)
 
 
+def summary_html(blocks):
+    """Resumen de mejora: tasa de placas leidas inicial vs mejor por bloque
+    (dumbbell: aro = inicial, punto = mejor) y total ponderado por vehiculos."""
+    rows, ti, tb, ni, nb = [], 0.0, 0.0, 0, 0
+    for w, d in blocks:
+        ini, best = d["init"], d["best"]
+        name = BLOCK_NAMES.get(w.name, w.name.replace("_", " ").capitalize())
+        if not d["n_events"] or ini["rate"] is None:
+            rows.append(f"<div class=db-row><div class=db-name>{esc(name)}</div>"
+                        f"<div class=db-track><span class=db-empty>sin vehículos</span></div>"
+                        f"<div class=db-val>—</div></div>")
+            continue
+        a, b = ini["rate"], best["rate"] if best["rate"] is not None else ini["rate"]
+        ti += a * ini["n"]; ni += ini["n"]
+        tb += b * (best["n"] or ini["n"]); nb += best["n"] or ini["n"]
+        lo, hi = min(a, b) * 100, max(a, b) * 100
+        delta = (b - a) * 100
+        dcls = "ok" if delta > 0.5 else ("bad" if delta < -0.5 else "same")
+        tip = (f"{name}: inicial {a * 100:.0f}% ({ini['n']} veh.) → mejor {b * 100:.0f}% "
+               f"({best['n']} veh.)")
+        rows.append(
+            f"<div class=db-row title='{esc(tip)}'><div class=db-name>{esc(name)}</div>"
+            f"<div class=db-track><span class=db-line style='left:{lo:.1f}%;width:{hi - lo:.1f}%'></span>"
+            f"<span class='db-dot ini' style='left:{a * 100:.1f}%'></span>"
+            f"<span class='db-dot best' style='left:{b * 100:.1f}%'></span></div>"
+            f"<div class=db-val>{a * 100:.0f}% → <b>{b * 100:.0f}%</b> "
+            f"<span class={dcls}>{delta:+.0f} pts</span></div></div>")
+    if ni:
+        ta, tbb = ti / ni * 100, tb / nb * 100
+        d = tbb - ta
+        hero = (f"<div class=hero><div><div class=t-label>Placas leídas, todo el día</div>"
+                f"<div class=hero-num>{ta:.0f}% <span class=arrow>→</span> <b>{tbb:.0f}%</b></div>"
+                f"<div class=t-sub>ponderado por vehículos de cada bloque · "
+                f"<span class={'ok' if d > 0.5 else ('bad' if d < -0.5 else 'same')}>{d:+.0f} puntos</span>"
+                f"</div></div></div>")
+    else:
+        hero = "<p class=empty>Todavía no hay vehículos medidos en la prueba seleccionada.</p>"
+    return ("<section class=card><h2>Resumen de mejora</h2>"
+            "<p class=sub>Placas leídas con formato válido: configuración inicial contra la mejor "
+            "encontrada en cada bloque.</p>" + hero +
+            "<div class=db-legend><span><i class='db-dot ini'></i>Inicial</span>"
+            "<span><i class='db-dot best'></i>Mejor encontrada</span></div>"
+            "<div class=db-axis><span></span><div><span>0%</span><span>50%</span><span>100%</span></div><span></span></div>"
+            "<div class=db>" + "".join(rows) + "</div></section>")
+
+
 def camera_html(store, cam, params_meta, status, view):
     sess = store.active_session(cam.id)
     sessions = store.sessions(cam.id)
@@ -504,8 +572,10 @@ def camera_html(store, cam, params_meta, status, view):
         act = "active" if str(view) == str(s["id"]) else ""
         h.append(f"<a href='?dia={s['id']}' class='{act}'>Día {s['day']}<small>{fmt_ts(s['started_ts'])} · {st}</small></a>")
     h.append("</div>")
-    for w in cam.windows:
-        h.append(block_html(cam, w, block_data(store, cam, w.name, view, params_meta)))
+    blocks = [(w, block_data(store, cam, w.name, view, params_meta)) for w in cam.windows]
+    h.append(summary_html(blocks))
+    for w, data in blocks:
+        h.append(block_html(cam, w, data))
     h.append(scenes_html(store, cam, params_meta))
     h.append(backups_html(store, cam, params_meta))
     return "".join(h)

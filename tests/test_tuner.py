@@ -421,6 +421,7 @@ cameras:
             self.assertNotIn("confirm(", page)
             self.assertNotIn("alert(", page)
             self.assertIn("<dialog id=dlg", page)
+            self.assertIn("Resumen de mejora", page)
 
     def test_http_endpoints(self):
         import base64, threading, urllib.request, urllib.error
