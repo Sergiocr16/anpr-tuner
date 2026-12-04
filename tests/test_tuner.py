@@ -139,6 +139,20 @@ class TestEvents(unittest.TestCase):
         self.assertEqual(ev["confidence"], 97)
         self.assertEqual(parts[1][1], img)
 
+        # lectura sin esperar a juntar el bloque completo (raw.read1)
+        class Raw:
+            def __init__(self):
+                self.pos = 0
+            def read1(self, n):
+                b = body[self.pos:self.pos + min(n, 300)]
+                self.pos += len(b)
+                return b
+
+        class R2:
+            headers = {"Content-Type": "multipart/mixed; boundary=bnd"}
+            raw = Raw()
+        self.assertEqual(len(list(events.iter_parts(R2()))), 2)
+
     def test_unknown_plate(self):
         xml = b'<a><eventType>ANPR</eventType><licensePlate>unknown</licensePlate></a>'
         self.assertEqual(events.parse_event(xml, "application/xml")["plate"], "")

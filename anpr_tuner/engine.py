@@ -226,6 +226,11 @@ class Agent:
             self.log(f"retencion ({days} dias): {removed} fotos borradas")
         return removed
 
+    def on_detect(self, ev):
+        """Captura del video en el momento de la deteccion (el vehiculo sigue
+        frente a la camara); se usa solo si el evento no trae la foto completa."""
+        ev["snapshot"] = self._event_snapshot()
+
     def _event_snapshot(self):
         """Foto completa cuando el evento solo trae el recorte de la placa (este
         firmware anuncia 2 fotos y envia 1). Solo lectura; se usa el cliente del
@@ -268,7 +273,7 @@ class Agent:
         crop, scene = quality.split_images(ev["images"], ev["pictures"])
         scene_src = "evento" if scene else None
         if scene is None and crop is not None:
-            scene = self._event_snapshot()
+            scene = ev.get("snapshot")
             scene_src = "captura" if scene else None
         pm = sm = None
         try:

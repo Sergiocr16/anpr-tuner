@@ -27,6 +27,21 @@ def _headers(block):
     return h
 
 
+def _chunks(resp, n):
+    """Lo que haya llegado, sin esperar a juntar n bytes. iter_content(n)
+    bloquea hasta n bytes: con latidos de ~560 bytes retrasaba los eventos
+    varios minutos (visto en firmware V5.8.61)."""
+    raw = getattr(resp, "raw", None)
+    if raw is not None and hasattr(raw, "read1"):
+        while True:
+            b = raw.read1(n)
+            if not b:
+                return
+            yield b
+    else:
+        yield from resp.iter_content(n)
+
+
 def iter_parts(resp, chunk=16384):
     """Divide un multipart continuo en (headers, body)."""
     ct = resp.headers.get("Content-Type", "")
@@ -35,7 +50,7 @@ def iter_parts(resp, chunk=16384):
         raise isapi.IsapiError(f"alertStream sin boundary (Content-Type={ct!r})")
     delim = b"--" + m.group(1).encode()
     buf = b""
-    for data in resp.iter_content(chunk):
+    for data in _chunks(resp, chunk):
         buf += data
         while True:
             start = buf.find(delim)
@@ -129,9 +144,10 @@ class AlertStream(threading.Thread):
     """Hilo que mantiene UNA conexion alertStream y entrega eventos completos
     (con sus imagenes) a on_event. Reconecta con espera creciente."""
 
-    def __init__(self, client, raw_dir, on_event, log, attach_window=4.0):
+    def __init__(self, client, raw_dir, on_event, log, attach_window=4.0, on_detect=None):
         super().__init__(daemon=True)
         self.client, self.raw_dir, self.on_event, self.log = client, raw_dir, on_event, log
+        self.on_detect = on_detect  # al llegar el XML del evento (antes de sus fotos)
         self.attach_window = attach_window
         self.stop_flag = threading.Event()
         self.last_seen = 0.0  # ultimo dato recibido (latido)
@@ -155,8 +171,8 @@ class AlertStream(threading.Thread):
     def _note_part(self, h, body):
         """Diagnostico sin datos personales: tipo y tamano de las partes que no
         son eventos ANPR (primeras 200), para entender el formato del firmware."""
-        if self._parts_noted >= 200:
-            return
+        if self._parts_noted >= 200 or b"<eventType>videoloss<" in body:
+            return  # videoloss = latido periodico de la camara
         self._parts_noted += 1
         os.makedirs(self.raw_dir, mode=0o700, exist_ok=True)
         root = ""
@@ -208,6 +224,11 @@ class AlertStream(threading.Thread):
                     if ev["_raw"]:
                         self._save_raw(h, body)
                     ev["received_ts"] = time.time()
+                    if self.on_detect:
+                        try:
+                            self.on_detect(ev)
+                        except Exception as e:
+                            self.log(f"error en on_detect: {type(e).__name__}: {e}")
                     pending, pending_at = ev, time.time()
                 if pending is not None:
                     self.on_event(pending)

@@ -178,7 +178,8 @@ def cmd_run(a):
             threading.Thread(target=_auto_discover, args=(s, env, cam), daemon=True).start()
         # el stream usa su propio cliente (conexion larga independiente)
         sc = client_for(s, env, cam)
-        ag.stream = AlertStream(sc, os.path.join(s.data_dir, cam.id, "raw_events"), ag.on_event, ag.log)
+        ag.stream = AlertStream(sc, os.path.join(s.data_dir, cam.id, "raw_events"), ag.on_event,
+                                ag.log, on_detect=ag.on_detect)
         ag.stream.start()
         agents.append(ag)
     if a.serve:
