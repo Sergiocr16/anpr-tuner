@@ -11,7 +11,7 @@ Wants=network-online.target
 [Service]
 User=pi
 WorkingDirectory=/home/pi/anpr-tuner
-ExecStart=/usr/bin/python3 -I /home/pi/anpr-tuner/tuner.py run
+ExecStart=/usr/bin/python3 -I /home/pi/anpr-tuner/tuner.py run --serve --bind 127.0.0.1 --port 8090
 Restart=on-failure
 RestartSec=30
 UMask=0077

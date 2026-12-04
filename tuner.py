@@ -14,6 +14,10 @@ Comandos principales (ver README.md):
   resume / unlock / rollback
 """
 import argparse
+import base64
+import hmac
+import re
+import threading
 import functools
 import http.server
 import json
@@ -158,6 +162,9 @@ def cmd_run(a):
         ag.stream = AlertStream(sc, os.path.join(s.data_dir, cam.id, "raw_events"), ag.on_event, ag.log)
         ag.stream.start()
         agents.append(ag)
+    if a.serve:
+        srv = start_panel(s, env, store, cams, a.bind, a.port, agents)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
     stop = {"flag": False}
     signal.signal(signal.SIGTERM, lambda *_: stop.update(flag=True))
     signal.signal(signal.SIGINT, lambda *_: stop.update(flag=True))
@@ -205,12 +212,79 @@ def cmd_report(a):
     log(f"panel: {p}")
 
 
+class PanelHandler(http.server.SimpleHTTPRequestHandler):
+    """Solo publica el panel y sus imagenes, con autenticacion basica.
+    Nunca sirve tuner.db, XML de la camara, respaldos ni eventos crudos."""
+    server_version = "anpr-tuner"
+    sys_version = ""
+    ALLOWED = re.compile(r"^/(index\.html)?$|^/[\w.-]+/(captures/\d{8}|snapshots)/[\w.-]+\.jpg$")
+
+    def _authorized(self):
+        h = self.headers.get("Authorization", "")
+        if not h.startswith("Basic "):
+            return False
+        try:
+            got = base64.b64decode(h[6:]).decode()
+        except Exception:
+            return False
+        return hmac.compare_digest(got.encode(), self.server.expected.encode())
+
+    def do_GET(self):
+        if not self._authorized():
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="anpr-tuner"')
+            self.end_headers()
+            return
+        path = self.path.split("?", 1)[0]
+        if not self.ALLOWED.match(path) or ".." in path:
+            self.send_error(404)
+            return
+        if path in ("/", "/index.html"):
+            self.server.refresh()
+            self.path = "/index.html"
+        return super().do_GET()
+
+    do_HEAD = do_GET
+
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        super().end_headers()
+
+    def log_message(self, fmt, *args):
+        pass  # no registrar URLs (contienen placas)
+
+
+def start_panel(s, env, store, cams, bind, port, agents=None):
+    user, pw = env.get("PANEL_USER"), env.get("PANEL_PASS")
+    if not user or not pw or len(pw) < 10:
+        raise C.ConfigError("definir PANEL_USER y PANEL_PASS (>=10 caracteres) en .env")
+    h = functools.partial(PanelHandler, directory=s.data_dir)
+    srv = http.server.ThreadingHTTPServer((bind, port), h)
+    srv.expected = f"{user}:{pw}"
+    state = {"t": 0}
+    lock = threading.Lock()
+
+    def refresh():
+        with lock:
+            if time.time() - state["t"] < 30:
+                return
+            meta = [(c, params_meta(s, c), {"mode": (ag.mode() if ag else c.operating_mode)})
+                    for c, ag in ((c, next((x for x in agents or [] if x.cam is c), None)) for c in cams)]
+            try:
+                report.build(s, store, meta)
+            except Exception as e:
+                log(f"error generando panel: {e}")
+            state["t"] = time.time()
+    srv.refresh = refresh
+    refresh()
+    log(f"panel en http://{bind}:{port}/ (usuario {user})")
+    return srv
+
+
 def cmd_serve(a):
     s, env, cams, store = setup(a)
-    h = functools.partial(http.server.SimpleHTTPRequestHandler, directory=s.data_dir)
-    srv = http.server.ThreadingHTTPServer((a.bind, a.port), h)
-    log(f"panel en http://{a.bind}:{a.port}/index.html (Ctrl+C para salir)")
-    srv.serve_forever()
+    start_panel(s, env, store, cams, a.bind, a.port).serve_forever()
 
 
 def cmd_status(a):
@@ -320,6 +394,9 @@ def main():
     p = sp.add_parser("run")
     p.add_argument("--hours", type=float)
     p.add_argument("--until", help="HH:MM hora local de fin")
+    p.add_argument("--serve", action="store_true", help="publicar tambien el panel")
+    p.add_argument("--bind", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8090)
     p.set_defaults(f=cmd_run)
     sp.add_parser("report").set_defaults(f=cmd_report)
     p = sp.add_parser("serve")

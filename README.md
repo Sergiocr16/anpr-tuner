@@ -45,7 +45,8 @@ python3 -I tuner.py check            # credenciales + modelo/firmware (1 GET)
 python3 -I tuner.py discover         # solo lectura: capacidades, respaldo, parámetros
 python3 -I tuner.py verify-writes    # prueba escribir y restaurar cada parámetro
 python3 -I tuner.py run --hours 3    # o --until 21:00, o como servicio (deploy/)
-python3 -I tuner.py serve            # panel: http://127.0.0.1:8090/index.html
+python3 -I tuner.py serve            # solo el panel: http://127.0.0.1:8090/
+python3 -I tuner.py run --serve      # motor + panel en un solo proceso
 ```
 
 `discover` deja en `data/<cam>/discovery/<fecha>/` cada documento XML crudo, el
@@ -90,6 +91,13 @@ Fuera de las ventanas la cámara vuelve a la configuración inicial
   muestra mínima.
 
 ## Panel (`data/index.html`)
+
+Se publica con `serve` o `run --serve` en `127.0.0.1:8090`. Por defecto queda
+solo dentro de la Pi y siempre pide `PANEL_USER`/`PANEL_PASS` de `.env`. Solo
+publica el HTML y las imágenes, nunca la base, los XML, el respaldo ni el log.
+Para verlo de forma remota, crear en RemoteIoT un servicio HTTP hacia el puerto
+8090 de la Pi (el túnel llega como 127.0.0.1). Para verlo en la LAN, usar
+`--bind 0.0.0.0`. Es HTTP sin TLS: no usar `0.0.0.0` en redes compartidas.
 
 Muestra estado, imagen actual, horario recomendado y configuraciones mejor,
 segunda y respaldo con su Δ frente a la inicial. Incluye las 3 mejores
