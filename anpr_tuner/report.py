@@ -226,7 +226,7 @@ details.tool>summary .btnlike{display:inline-flex;align-items:center;min-height:
 details.tool>summary:hover .btnlike{background:var(--pri-50)}
 details.tool[open]>summary .btnlike{background:var(--pri);color:#fff}
 details.tool>.inner{margin-top:16px}
-.live{display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
+.livegrid{display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
 .live-main{min-width:0}
 .live-side{min-width:0}
 .live-side h3{margin:0 0 4px;font-size:16px;color:var(--ink)}
@@ -237,7 +237,7 @@ details.tool>.inner{margin-top:16px}
 .hold-pick select{min-height:40px;flex:1 1 140px;max-width:220px;padding:0 10px;border:1px solid var(--line-2);border-radius:10px;background:#fff;font:inherit;font-weight:600;color:var(--ink)}
 .watch.hold{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 @media(min-width:1000px){
-.live{grid-template-columns:minmax(0,1fr) 400px;align-items:start}
+.livegrid{grid-template-columns:minmax(0,1fr) 400px;align-items:start}
 .live-side{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow-y:auto;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:#fbfcfe}
 }
 .snap{background:#0d1b2a;border-radius:12px;overflow:hidden}
@@ -875,7 +875,7 @@ def manual_html(cam, params_meta, profile, on, ctx=None, hold=None):
     opts = "".join(f"<option value={m}{' selected' if m == 30 else ''}>{t}</option>" for m, t in HOLD_OPTIONS)
     h = [f"<details class='fold tool' id='vv-{cid}'><summary><span class=btnlike>Ver en vivo y ajustar</span>"
          f"<span class=s-sub>imagen de la cámara, ajuste manual y últimas placas</span></summary>"
-         f"<div class='inner live'><div class=live-main><div class=snap data-snap='api/captura?camara={cid}'>"
+         f"<div class='inner livegrid'><div class=live-main><div class=snap data-snap='api/captura?camara={cid}'>"
          f"<div class=snap-view><img alt='Imagen actual de la cámara' hidden>"
          f"<div class=snap-msg>Cargando la imagen de la cámara…</div></div>"
          f"<div class=snap-bar><span class=t-sub data-snap-at></span>"
