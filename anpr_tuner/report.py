@@ -93,6 +93,9 @@ body{margin:0;color:var(--txt);font:15px/1.55 var(--sans);background:radial-grad
 .appbar .sep{width:1px;height:22px;background:var(--line-2)}
 .appbar .tag{font-size:12.5px;font-weight:600;color:var(--mut);letter-spacing:.02em}
 .appbar .spacer{flex:1}
+.appbar .back{font-size:13.5px;font-weight:700;color:var(--pri);text-decoration:none;padding:8px 12px;border-radius:10px;border:1px solid var(--line-2);background:#fff}
+.appbar .back:hover{background:var(--pri-50)}
+.appbar .back[hidden]{display:none}
 .appbar .who{font-size:13px;font-weight:700;color:var(--ink)}
 .wrap{max-width:1280px;margin:0 auto;padding:20px 24px 80px}
 h1{font-size:24px;line-height:1.2;letter-spacing:-.015em;font-weight:700;color:var(--ink);margin:0 0 6px}
@@ -578,6 +581,8 @@ function foldsApply(){
 document.addEventListener('toggle', e => {
   if (e.target.id) sessionStorage.setItem('fold:' + e.target.id, e.target.open ? '1' : '0');
 }, true);
+// servido bajo /admin/afinador/ de aditum-gate: enlace para volver a su admin
+if (location.pathname.startsWith('/admin/afinador')) document.getElementById('back').hidden = false;
 foldsApply();
 snapLoad();
 // ----- refresco sin recargar: no interrumpe un modal, un formulario ni un ajuste a medio hacer
@@ -1088,5 +1093,6 @@ def render(store, cams_meta, sel=None, rules=None):
             f"<title>Afinado ANPR · Aditum</title>"
             f"<style>{CSS}</style></head><body>"
             f"<header class=appbar><div class=appbar-inner><img src='static/aditum-logo.png' alt='Aditum'>"
-            f"<span class=sep></span><span class=tag>ANPR · Afinado de imagen</span></div></header>"
+            f"<span class=sep></span><span class=tag>ANPR · Afinado de imagen</span><span class=spacer></span>"
+            f"<a class=back id=back href='/admin' hidden>← Volver a Aditum Gate</a></div></header>"
             f"<main class=wrap>{body}</main>{DIALOG}<script>{JS}</script></body></html>")
