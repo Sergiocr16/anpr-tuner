@@ -689,8 +689,11 @@ class Agent:
             self._freeze(fr["oscilacion_min"] * 60, f"vaiven {hist[-2]} / {hist[-1]} / {problem}")
             return
         vetoed = set()
+        # solo vetan los pasos que se juzgaron con lecturas (after): uno cortado por
+        # un reinicio o un cambio de contexto no probo nada y se puede reintentar
         for r in self.store.q("select param, new_value, problem, ended_ts from steps where camera=?"
-                              " and ctx=? and status='reverted' and ended_ts>=?", cid, ctx,
+                              " and ctx=? and status='reverted' and after is not null and ended_ts>=?",
+                              cid, ctx,
                               now - fr["veto_horas_exploracion"] * 3600):
             hours = fr["veto_horas_exploracion"] if r["problem"] in control.EXPLORATION else fr["veto_horas"]
             if r["ended_ts"] >= now - hours * 3600:

@@ -700,6 +700,24 @@ class TestAuto(unittest.TestCase):
         self.assertEqual(len(self.ag.recent), 1)
         self.assertTrue(self.ag.recent[-1]["good"])
 
+    def test_interrupted_step_is_not_vetoed(self):
+        self.start()
+        self.reads(4, mean=230, clip=0.3)
+        self.ag.tick()
+        first = self.steps()[-1]
+        self.assertEqual(first["status"], "running")
+        self.ag.shutdown()  # reinicio con el paso sin juzgar
+        self.ag.applied_ctx = None
+        self.ag.tick()
+        self.assertEqual(self.steps()[-1]["status"], "reverted")
+        self.store.x("update steps set ts=ts-900, ended_ts=ended_ts-900")
+        self.reads(4, mean=230, clip=0.3)
+        self.ag.settle_until = 0
+        self.ag.tick()
+        again = self.steps()[-1]
+        self.assertEqual((again["status"], again["param"], again["new_value"]),
+                         ("running", first["param"], first["new_value"]))
+
     def test_manual_set_is_kept_and_logged(self):
         self.start()
         g0 = self.gain()
