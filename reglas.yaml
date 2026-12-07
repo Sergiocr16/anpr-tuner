@@ -36,6 +36,11 @@ medicion:
   # corregir apenas la placa se ve mal de forma repetida, no esperar a que
   # deje de leerse.
   ventana: 4               # ultimas lecturas con placa visible que se evaluan
+  # Tasa de lectura "antes" de un cambio: ultimas N pasadas con el ajuste
+  # actual, con y sin placa visible. 2026-12-07: el "antes" salia solo de las 4
+  # con placa visible (4/4, 3/3: casi siempre 100 %) y el "despues" de todas,
+  # asi que cada cambio parecia leer peor (pasos 10, 11 y 13 revertidos).
+  referencia_tasa: 20
   minimo: 3                # con menos no se decide nada
   vigencia_min: 120        # lecturas mas viejas que esto no cuentan
   fraccion: 0.5            # parte de la ventana con el mismo problema para actuar

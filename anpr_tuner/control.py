@@ -137,7 +137,13 @@ def assess(rows, rules):
         s = summary(win, rules)
         for prob in ("quemada", "oscura"):
             if s[prob] >= md["fraccion"]:
-                return prob, summary(win, rules, prob)
+                out = summary(win, rules, prob)
+                # La tasa "antes" sale de TODAS las pasadas recientes con este
+                # ajuste, no solo de las que traen placa visible (esas se leen
+                # casi siempre): el "despues" tambien cuenta todas.
+                ref = summary(rows[-md.get("referencia_tasa", 20):], rules)
+                out.update(n=ref["n"], ok=ref["ok"], rate=ref["rate"])
+                return prob, out
     sl = md.get("sin_lectura") or {}
     win = rows[-sl.get("ventana", 0):] if sl.get("ventana") else []
     if sl and len(win) >= sl["ventana"]:

@@ -416,6 +416,8 @@ class TestControl(unittest.TestCase):
                                                     self.rd(mean=61), self.rd(mean=40)]
         prob, sm = control.assess(mix, self.rules)
         self.assertEqual((prob, sm["seen"], sm["oscura"]), ("oscura", 4, 0.5))
+        # la tasa "antes" cuenta todas las pasadas, tambien las sin placa visible
+        self.assertEqual((sm["ok"], sm["n"]), (4, 6))
         self.assertEqual(control.assess([self.rd(mean=62)] * 3 + [self.rd(mean=40)], self.rules)[0], None)
         prob, s = control.assess([self.rd(ok=False, mean=None)] * 9 + [self.rd()] * 3, self.rules)
         self.assertEqual((prob, s["ok"], s["n"]), ("sin_lectura", 3, 12))
