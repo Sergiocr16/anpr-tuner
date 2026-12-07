@@ -737,6 +737,10 @@ class TestAuto(unittest.TestCase):
             self.assertIn("Bitácora de cambios", page)
             self.assertIn("Placa quemada", page)
             self.assertNotIn("secreta123", page)
+            # rutas relativas: el panel tambien se sirve bajo /admin/afinador/ de aditum-gate
+            self.assertIn("'api/auto/apagar?camara=cam1'", page)
+            for absolute in ("'/api/", '"/api/', "'/static/", '"/static/'):
+                self.assertNotIn(absolute, page)
 
             def post(path, headers=None):
                 req = urllib.request.Request(base + path, data=b"", method="POST", headers=headers or {})

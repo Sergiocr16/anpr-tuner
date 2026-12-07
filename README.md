@@ -156,9 +156,9 @@ y, si fallan, se queda con la versión anterior.
 
 - El token de GitHub del equipo debe poder leer también este repo.
 - Una Pi con cambios locales o en otra rama no se actualiza sola.
-- La vista de Salud de aditum-gate muestra el servicio y su puerto (8090).
-  Sin `PANEL_USER`/`PANEL_PASS` el panel solo abre desde la propia Pi; con
-  ellos, desde la red.
+- **Abrir el panel:** en el `/admin` de aditum-gate, vista de Salud, "Abrir
+  panel del afinador ANPR" (o directo `http://<ip-de-la-pi>/admin/afinador/`).
+  Usa el mismo login del `/admin`; no hace falta entrar a la Pi.
 - En una Pi nueva el supervisor crea `cameras.yaml` desde la plantilla. La
   primera cámara se configura en el panel (IP, usuario y contraseña, que van
   a `.env`), y las demás con "+ Agregar cámara".

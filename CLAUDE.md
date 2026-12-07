@@ -19,9 +19,11 @@ y lo mantiene corriendo, sin compartir código:
   a la versión anterior. Con versión nueva reinicia el afinador.
 - El repo vive **al lado** de aditum-gate (`/home/pi/anpr-tuner`), nunca
   dentro: su `git clean -fd` lo borraría.
-- Panel en el puerto 8090: solo local sin login; con `PANEL_USER` y
-  `PANEL_PASS` el supervisor lo abre a la red. aditum-gate muestra el
-  servicio y el puerto en su vista de Salud.
+- Panel en el puerto 8090, solo local. Desde afuera se abre en
+  `http://<pi>/admin/afinador/` con la sesión del `/admin` de aditum-gate, que
+  reenvía al 8090 (por eso el panel usa **rutas relativas**: nada de `/api/…`
+  ni `/static/…` absolutos). Con `PANEL_USER`/`PANEL_PASS` el supervisor
+  además lo abre a la red en el 8090.
 - **Lo que llega a `main` se instala solo en todas las Pi con ANPR.** El
   trabajo en curso va en una rama.
 

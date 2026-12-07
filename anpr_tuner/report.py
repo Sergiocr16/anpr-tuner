@@ -214,7 +214,7 @@ async function renameCamera(ev, cam){
   ev.preventDefault();
   const f = ev.target, msg = f.querySelector('.msg');
   try {
-    const r = await fetch('/api/camara/renombrar?camara=' + encodeURIComponent(cam), {method:'POST',
+    const r = await fetch('api/camara/renombrar?camara=' + encodeURIComponent(cam), {method:'POST',
       headers:{'X-Requested-With':'anpr-tuner','Content-Type':'application/json'},
       body: JSON.stringify({name: f.elements.name.value})});
     if (r.ok) { location.reload(); return false; }
@@ -229,7 +229,7 @@ async function addCamera(ev){
                 password: f.password.value};
   btn.disabled = true; msg.className = 'msg'; msg.textContent = 'Probando la conexión con la cámara...';
   try {
-    const r = await fetch('/api/camara/agregar', {method:'POST',
+    const r = await fetch('api/camara/agregar', {method:'POST',
       headers:{'X-Requested-With':'anpr-tuner','Content-Type':'application/json'}, body: JSON.stringify(body)});
     const t = await r.text();
     if (r.ok) {
@@ -249,7 +249,7 @@ async function connectCamera(ev, cam){
   const body = {host: f.host.value.trim(), user: f.user.value.trim(), password: f.password.value};
   btn.disabled = true; msg.className = 'msg'; msg.textContent = 'Probando la conexión con la cámara...';
   try {
-    const r = await fetch('/api/camara/conectar?camara=' + encodeURIComponent(cam), {method:'POST',
+    const r = await fetch('api/camara/conectar?camara=' + encodeURIComponent(cam), {method:'POST',
       headers:{'X-Requested-With':'anpr-tuner','Content-Type':'application/json'}, body: JSON.stringify(body)});
     const t = await r.text();
     if (r.ok) { msg.className = 'msg ok'; msg.textContent = t; setTimeout(() => location.reload(), 1500); return false; }
@@ -308,7 +308,7 @@ async function act(url, ask, okLabel){
   while (Date.now() - t0 < limit) {
     await new Promise(z => setTimeout(z, 2000));
     try {
-      const st = await (await fetch('/api/estado?camara=' + encodeURIComponent(cam))).json();
+      const st = await (await fetch('api/estado?camara=' + encodeURIComponent(cam))).json();
       if (!st.pending) {
         const last = st.last || {ok: true, text: 'Pedido terminado.'};
         await modal({title: last.ok ? 'Listo' : 'No se pudo', text: last.text, kind: last.ok ? 'ok' : 'bad'});
@@ -411,7 +411,7 @@ def camera_html(store, cam, params_meta, status, rules):
         chips.append(f"<span class='chip bad' title='{esc(ov['suspended'].get('reason'))}'>Servicio suspendido</span>")
     tools = f"<button type=button class=link onclick=\"toggleRename('{cid}')\">Cambiar nombre</button>"
     if status.get("n_cams", 1) > 1:
-        tools += (f" <button type=button class='link del' data-act onclick=\"act('/api/camara/eliminar?"
+        tools += (f" <button type=button class='link del' data-act onclick=\"act('api/camara/eliminar?"
                   f"camara={cid}','¿Eliminar la cámara «{jsq(cam.location or cam.id)}»? Antes se deja como estaba "
                   f"al encender el modo continuo. Sus respaldos quedan archivados en la Pi.',"
                   f"'Sí, eliminar')\">Eliminar cámara</button>")
@@ -426,7 +426,7 @@ def camera_html(store, cam, params_meta, status, rules):
     if pending:
         btn = "<span class='chip warn'>Pedido en curso…</span>"
     elif on:
-        btn = (f"<button class=danger data-act onclick=\"act('/api/auto/apagar?camara={cid}',"
+        btn = (f"<button class=danger data-act onclick=\"act('api/auto/apagar?camara={cid}',"
                f"'¿Apagar el modo continuo? La cámara vuelve a como estaba antes de encenderlo.',"
                f"'Sí, apagar')\">Apagar modo continuo</button>")
     elif cam.operating_mode != "auto":
@@ -434,7 +434,7 @@ def camera_html(store, cam, params_meta, status, rules):
     elif verified == 0:
         btn = "<button disabled title='Primero hay que verificar los parámetros'>Encender modo continuo</button>"
     else:
-        btn = (f"<button data-act onclick=\"act('/api/auto/encender?camara={cid}',"
+        btn = (f"<button data-act onclick=\"act('api/auto/encender?camara={cid}',"
                f"'¿Encender el modo continuo? Primero se respalda la cámara completa (pasa unos segundos por "
                f"cada escena). Después el servicio pone la escena base y corrige la imagen solo.',"
                f"'Encender')\">Encender modo continuo</button>")
@@ -469,7 +469,7 @@ def camera_html(store, cam, params_meta, status, rules):
                      f"mide. La verificación cambia cada parámetro a un valor vecino, lo relee y lo devuelve "
                      f"a como estaba (unos minutos).{fail}"
                      f"<div style='margin-top:10px'><button type=button data-act onclick=\"act("
-                     f"'/api/camara/verificar?camara={cid}','¿Verificar los parámetros de "
+                     f"'api/camara/verificar?camara={cid}','¿Verificar los parámetros de "
                      f"{jsq(cam.location or cam.id)}? La imagen cambia unos segundos por parámetro y queda "
                      f"como estaba.','Verificar')\">Verificar parámetros</button></div></div>")
         else:
@@ -536,7 +536,7 @@ def backups_html(store, cam, params_meta):
     elif why:
         h.append(f"<button disabled title='{esc(why)}'>Crear respaldo ahora</button>")
     else:
-        h.append(f"<button data-act onclick=\"act('/api/respaldo/crear?camara={cid}',"
+        h.append(f"<button data-act onclick=\"act('api/respaldo/crear?camara={cid}',"
                  f"'¿Crear un respaldo ahora? La cámara pasa unos segundos por cada escena.')\">"
                  f"Crear respaldo ahora</button>")
     h.append("</div>")
@@ -550,13 +550,13 @@ def backups_html(store, cam, params_meta):
             if not pending and why:
                 btn = f"<button class=danger disabled title='{esc(why)}'>Restaurar</button>"
             elif not pending:
-                btn = (f"<button class=danger data-act onclick=\"act('/api/respaldo/restaurar?camara={cid}"
+                btn = (f"<button class=danger data-act onclick=\"act('api/respaldo/restaurar?camara={cid}"
                        f"&id={esc(b['id'])}','¿Volver la cámara a este respaldo? Pasa a ser la "
                        f"configuración inicial.')\">Restaurar</button>")
             if not pending:
                 warn = ("Es el respaldo ORIGINAL de la instalación: si lo borras no se puede recuperar. "
                         if "ORIGINAL" in (b.get("note") or "") else "")
-                btn += (f" <button class=ghost data-act onclick=\"act('/api/respaldo/borrar?camara={cid}"
+                btn += (f" <button class=ghost data-act onclick=\"act('api/respaldo/borrar?camara={cid}"
                         f"&id={esc(b['id'])}','{warn}¿Borrar el respaldo del {fmt_ts(b['at'])}? "
                         f"No cambia nada en la cámara.','Sí, borrar')\">Borrar</button>")
             note = f"<br><small class=t-sub>{esc(b['note'])}</small>" if b.get("note") else ""
@@ -615,6 +615,6 @@ def render(store, cams_meta, sel=None, rules=None):
             f"<meta name=viewport content='width=device-width,initial-scale=1'>"
             f"<title>Afinado ANPR · Aditum</title>"
             f"<style>{CSS}</style></head><body>"
-            f"<header class=appbar><div class=appbar-inner><img src='/static/aditum-logo.png' alt='Aditum'>"
+            f"<header class=appbar><div class=appbar-inner><img src='static/aditum-logo.png' alt='Aditum'>"
             f"<span class=sep></span><span class=tag>ANPR · Afinado de imagen</span></div></header>"
             f"<main class=wrap>{body}</main>{DIALOG}<script>{JS}</script></body></html>")
