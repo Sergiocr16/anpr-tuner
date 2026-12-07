@@ -55,12 +55,21 @@ bind_addr() {
   fi
 }
 
+# Pi nueva: cameras.yaml desde la plantilla, para que el panel arranque y ahi
+# se carguen IP, usuario y contrasena de cada camara (el panel crea .env, 600).
+ensure_config() {
+  [ -f "$DIR/cameras.yaml" ] && return 0
+  if ! cp "$DIR/cameras.example.yaml" "$DIR/cameras.yaml" 2>/dev/null; then
+    [ -z "$warned" ] && say "falta cameras.yaml y no se pudo crear: el afinador no arranca" && warned=1
+    return 1
+  fi
+  [ "$(id -u)" = 0 ] && chown "$RUN_USER": "$DIR/cameras.yaml"
+  say "cameras.yaml creado desde la plantilla: cargar las camaras desde el panel"
+}
+
 start_tuner() {
   cd "$DIR" || return
-  if [ ! -f cameras.yaml ]; then
-    [ -z "$warned" ] && say "falta cameras.yaml (copiar de cameras.example.yaml): el afinador no arranca" && warned=1
-    return
-  fi
+  ensure_config || return
   mkdir -p data && [ "$(id -u)" = 0 ] && chown "$RUN_USER": data
   local bind; bind="$(bind_addr)"
   local cmd=(python3 -I tuner.py run --serve --bind "$bind" --port "$PORT")

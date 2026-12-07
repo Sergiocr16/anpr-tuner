@@ -159,7 +159,9 @@ y, si fallan, se queda con la versión anterior.
 - La vista de Salud de aditum-gate muestra el servicio y su puerto (8090).
   Sin `PANEL_USER`/`PANEL_PASS` el panel solo abre desde la propia Pi; con
   ellos, desde la red.
-- `cameras.yaml` y `.env` son de cada instalación: hay que crearlos una vez.
+- En una Pi nueva el supervisor crea `cameras.yaml` desde la plantilla. La
+  primera cámara se configura en el panel (IP, usuario y contraseña, que van
+  a `.env`), y las demás con "+ Agregar cámara".
 
 ### Sin aditum-gate (requiere sudo)
 
