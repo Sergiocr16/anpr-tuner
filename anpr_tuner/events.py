@@ -135,6 +135,9 @@ def parse_event(body, ctype):
         "plate_type": str(flat.get("plateType", "") or ""),
         "plate_color": str(flat.get("plateColor", "") or ""),
         "vehicle_type": str(flat.get("vehicleType", "") or ""),
+        # tipo de vehiculo y marcas de dos/tres ruedas: categorias, no datos personales
+        "two_wheel": str(flat.get("twoWheelVehicle", "") or ""),
+        "three_wheel": str(flat.get("threeWheelVehicle", "") or ""),
         "lane": str(flat.get("laneNo", flat.get("driveChan", flat.get("line", ""))) or ""),
         "vehicle_rect": next((p["vehicle_rect"] for p in pics if p.get("vehicle_rect")), None),
         "pictures": pics,

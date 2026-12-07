@@ -65,7 +65,8 @@ usuario, nunca un experimento. **Nunca** activar el relé para probar.
   se pudo juzgar, se deshace. Un error de comunicación al escribir suspende el
   servicio y devuelve la cámara a su respaldo.
 - **Ni placas ni fotos en disco.** De cada vehículo se guardan solo números
-  (tabla `readings`). En memoria viven dos cosas: el texto de la placa 24 h
+  (tabla `readings`) y el tipo de vehículo que reporta la cámara (`vt`, `w2`,
+  `w3`: categoría, para separar motos). En memoria viven dos cosas: el texto de la placa 24 h
   (para detectar lecturas a un carácter de otra) y las miniaturas de las
   últimas 8 pasadas (`Agent.recent`, tarjeta "Últimas placas" del panel; la
   nueva saca a la más vieja y se vacían al reiniciar). No agregar nada que

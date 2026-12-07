@@ -150,6 +150,13 @@ class TestEvents(unittest.TestCase):
             raw = Raw()
         self.assertEqual(len(list(events.iter_parts(R2()))), 2)
 
+    def test_vehicle_type(self):
+        xml = (b'<EventNotificationAlert><eventType>ANPR</eventType><ANPR><licensePlate>unknown</licensePlate>'
+               b'<vehicleType>twoWheelVehicle</vehicleType></ANPR><vehicleInfo><twoWheelVehicle>1'
+               b'</twoWheelVehicle></vehicleInfo></EventNotificationAlert>')
+        ev = events.parse_event(xml, "application/xml")
+        self.assertEqual((ev["vehicle_type"], ev["two_wheel"], ev["three_wheel"]), ("twoWheelVehicle", "1", ""))
+
     def test_unknown_plate(self):
         xml = b'<a><eventType>ANPR</eventType><licensePlate>unknown</licensePlate></a>'
         self.assertEqual(events.parse_event(xml, "application/xml")["plate"], "")
@@ -717,6 +724,15 @@ class TestAuto(unittest.TestCase):
         again = self.steps()[-1]
         self.assertEqual((again["status"], again["param"], again["new_value"]),
                          ("running", first["param"], first["new_value"]))
+
+    def test_event_stores_vehicle_type_only(self):
+        self.start()
+        self.ag._on_event({"received_ts": time.time(), "images": {}, "pictures": [], "plate": "",
+                           "vehicle_rect": None, "confidence": None,
+                           "vehicle_type": "two Wheel<Vehicle>", "two_wheel": "1", "three_wheel": ""})
+        r = self.store.q("select metrics from readings order by id desc limit 1")[0]
+        m = json.loads(r["metrics"])
+        self.assertEqual((m.get("vt"), m.get("w2"), m.get("w3")), ("twoWheelVehicle", "1", None))
 
     def test_manual_hold_blocks_rules_until_it_ends(self):
         self.start()

@@ -259,6 +259,12 @@ class Agent:
             metrics["scene_src"] = scene_src
         if ev.get("confidence") is not None:
             metrics["conf"] = ev["confidence"]
+        # Tipo de vehiculo (categoria de la camara). Se registra para saber si
+        # las motos, que en CR llevan placa solo atras, bajan la tasa de lectura.
+        for key, src in (("vt", "vehicle_type"), ("w2", "two_wheel"), ("w3", "three_wheel")):
+            v = "".join(ch for ch in str(ev.get(src) or "") if ch.isalnum())[:24]
+            if v:
+                metrics[key] = v
         ctx = control.context_of(sm, self.rules)
         if ctx:
             self.ctx_obs.append(ctx)
