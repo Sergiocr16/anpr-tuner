@@ -554,20 +554,32 @@ def _profile_rows(prof, base, params_meta):
 
 
 def steps_html(store, cam, params_meta, limit=40):
+    """Bitacora plegable: abierta muestra los ultimos pasos; el titulo resume
+    el mas reciente para no tener que abrirla."""
     rows = store.q("select * from steps where camera=? order by id desc limit ?", cam.id, limit)
-    h = ["<section class=card><h2>Bitácora de cambios</h2><p class=sub>Cada cambio que hizo el servicio, "
-         "por qué lo hizo y si lo conservó o lo deshizo.</p>"]
+    total = store.one("select count(*) c from steps where camera=?", cam.id)["c"]
+    res_chip = {"kept": "<span class='chip ok'>Conservado</span>", "reverted": "<span class=chip>Revertido</span>",
+                "running": "<span class='chip warn'>En evaluación</span>"}
+    if rows:
+        r = rows[0]
+        last = (f"{total} en total · último {fmt_ts(r['ts'])}: {esc(ROLE_LABEL.get(r['role'], r['role']))} "
+                f"{esc(r['old_value'])} → {esc(r['new_value'])}")
+    else:
+        last = "todavía no hubo cambios"
+    h = [f"<details class='card fold' id='bt-{esc(cam.id)}'{' open' if rows else ''}><summary>"
+         f"<h2>Bitácora de cambios</h2><span class=s-sub>{last}</span></summary>"
+         "<p class=sub style='margin-top:12px'>Cada cambio que hizo el servicio o que se hizo a mano, por qué "
+         "y si se conservó o se deshizo.</p>"]
     if not rows:
-        h.append("<p class=empty>Todavía no hubo cambios.</p></section>")
+        h.append("<p class=empty>Todavía no hubo cambios.</p></details>")
         return "".join(h)
-    h.append("<div class='tbl-wrap scroll'><table class=tbl><tr><th>Cuándo</th><th>Contexto</th><th>Motivo</th>"
-             "<th>Cambio</th><th>Lectura antes → después</th><th>Resultado</th></tr>")
+    h.append("<div class='tbl-wrap scroll' style='margin-top:12px'><table class=tbl><tr><th>Cuándo</th>"
+             "<th>Contexto</th><th>Motivo</th><th>Cambio</th><th>Lectura antes → después</th>"
+             "<th>Resultado</th></tr>")
     for r in rows:
         b = json.loads(r["before"] or "{}")
         a = json.loads(r["after"] or "{}")
-        res = {"kept": "<span class='chip ok'>Conservado</span>",
-               "reverted": "<span class=chip>Revertido</span>",
-               "running": "<span class='chip warn'>En evaluación</span>"}.get(r["status"], esc(r["status"]))
+        res = res_chip.get(r["status"], esc(r["status"]))
         who = " <span class=t-sub>(prueba del agente)</span>" if r["actor"] == "agente" else ""
         rate = lambda x: f"{x.get('ok')}/{x.get('n')}" if x.get("n") else "—"
         h.append(f"<tr><td class=mono>{fmt_ts(r['ts'])}</td><td>{esc(CTX_LABEL.get(r['ctx'], r['ctx']))}</td>"
@@ -575,7 +587,10 @@ def steps_html(store, cam, params_meta, limit=40):
                  f"<td>{esc(ROLE_LABEL.get(r['role'], r['role']))}: <span class=mono>{esc(r['old_value'])} → "
                  f"{esc(r['new_value'])}</span></td><td class=mono>{rate(b)} → {rate(a)}</td>"
                  f"<td>{res}<br><small class=t-sub>{esc(r['note'] or '')}</small></td></tr>")
-    h.append("</table></div></section>")
+    h.append("</table></div>")
+    if total > len(rows):
+        h.append(f"<p class=t-sub style='margin-top:8px'>Se muestran los últimos {len(rows)} de {total}.</p>")
+    h.append("</details>")
     return "".join(h)
 
 

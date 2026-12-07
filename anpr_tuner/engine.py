@@ -677,8 +677,9 @@ class Agent:
         last = self.store.one("select max(coalesce(ended_ts, ts)) t from steps where camera=?", cid)["t"] or 0
         if now - last < fr["espera_min"] * 60:
             return
-        cnt = lambda secs: self.store.one("select count(*) c from steps where camera=? and ts>=?",
-                                          cid, now - secs)["c"]
+        # el tope es para los cambios del servicio: los ajustes a mano no lo gastan
+        cnt = lambda secs: self.store.one("select count(*) c from steps where camera=? and ts>=?"
+                                          " and actor!='manual'", cid, now - secs)["c"]
         if cnt(3600) >= fr["max_hora"] or cnt(86400) >= fr["max_dia"]:
             return self._note("max", f"{problem}: tope de cambios por hora o por dia alcanzado; se espera")
         hist = [r["problem"] for r in self.store.q(

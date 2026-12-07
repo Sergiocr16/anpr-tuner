@@ -718,6 +718,14 @@ class TestAuto(unittest.TestCase):
             self.ag.set_value("gain", "100000")  # fuera de rango
         with self.assertRaises(scenes.SceneError):
             self.ag.set_value("exposure_time", "1/25")  # mas lento que el tope de cameras.yaml
+        # los ajustes a mano no gastan el tope de cambios por hora de las reglas
+        for v in ("31", "32", "33", "34", "35"):
+            self.ag.set_value("gain", v)
+        self.store.x("update steps set ts=ts-900, ended_ts=ended_ts-900")  # ya paso la espera entre pasos
+        self.reads(4, mean=230, clip=0.3)
+        self.ag.settle_until = 0
+        self.ag.tick()
+        self.assertEqual(self.steps()[-1]["problem"], "quemada")
         self.ag.turn_off("fin")
         self.assertEqual(self.gain("backlight"), self.gain("backlight"))
         with self.assertRaises(scenes.SceneError):
