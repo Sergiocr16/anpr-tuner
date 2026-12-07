@@ -97,7 +97,7 @@ body{margin:0;color:var(--txt);font:15px/1.55 var(--sans);background:radial-grad
 .appbar .back:hover{background:var(--pri-50)}
 .appbar .back[hidden]{display:none}
 .appbar .who{font-size:13px;font-weight:700;color:var(--ink)}
-.wrap{max-width:1280px;margin:0 auto;padding:20px 24px 80px}
+.wrap{max-width:none;margin:0 auto;padding:20px 24px 80px}
 h1{font-size:24px;line-height:1.2;letter-spacing:-.015em;font-weight:700;color:var(--ink);margin:0 0 6px}
 .sub{color:var(--mut);font-size:13.5px;margin:0;max-width:80ch}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:24px;margin-bottom:14px;box-shadow:var(--shadow-sm);min-width:0}
@@ -241,12 +241,15 @@ details.tool>.inner{margin-top:16px}
 .live-side{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow-y:auto;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:#fbfcfe}
 }
 .snap{background:#0d1b2a;border-radius:12px;overflow:hidden}
-.snap img{display:block;width:100%;max-height:540px;object-fit:contain}
-.snap-msg{color:#9aa6b8;font-size:13.5px;padding:60px 16px;text-align:center}
+.snap-view{position:relative;aspect-ratio:16/9;max-height:70vh;margin:0 auto}
+.snap img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.snap img[hidden]{display:none}
+.snap-msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#9aa6b8;font-size:13.5px;padding:16px;text-align:center}
+.snap-msg[hidden]{display:none}
 .snap-bar{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 12px;background:#132337}
-.snap-bar .t-sub{color:#c3cede;margin:0}
+.snap-bar .t-sub{color:#c3cede;margin:0;font-variant-numeric:tabular-nums}
+.snap-bar [data-snap-live]{min-width:132px;font-variant-numeric:tabular-nums;flex:none}
 .snap-bar button{min-height:36px;padding:0 14px;font-size:13.5px;background:#fff;color:var(--ink);border:0;box-shadow:none}
-.snap-btns{display:flex;gap:8px}
 .snap-bar button.on{background:var(--err);color:#fff}
 .snap.live{box-shadow:0 0 0 3px var(--err)}
 .tbl-wrap.scroll{max-height:330px;overflow:auto}
@@ -283,9 +286,7 @@ details.grp>.inner{padding:0 12px 4px}
 .ctl .c-act{flex-wrap:wrap}.ctl .c-act button{flex:1 1 0;min-height:44px}
 .ctl .c-diff{flex:1 1 100%}
 .snap{border-radius:10px;margin:0 -4px}
-.snap img{max-height:60vh}
-.snap-bar{flex-direction:column;align-items:stretch;gap:6px}
-.snap-btns button{flex:1 1 0;min-height:44px}
+.snap-bar [data-snap-live]{min-height:44px}
 .plates{grid-template-columns:1fr 1fr;gap:8px}
 .plates.line .plate{flex:0 0 136px}
 .tbl{font-size:13px}.tbl th,.tbl td{padding:8px 9px}
@@ -588,7 +589,6 @@ document.addEventListener('click', e => {
   const box = e.target.closest('.snap');
   if (!box) return;
   if (e.target.closest('[data-snap-live]')) snapLiveRun(box.dataset.snap);
-  else if (e.target.closest('[data-snap-go]')) snapFetch(box.dataset.snap, false);
 });
 document.addEventListener('toggle', e => { if (e.target.open && e.target.querySelector('.snap')) snapLoad(); }, true);
 // abrir "Ver en vivo" a mano arranca el vivo (no al recargar la pagina con la ventana ya abierta)
@@ -624,9 +624,14 @@ async function refresh(){
     const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
     const neu = doc.querySelector('main.wrap');
     if (!neu) return;
-    const y = scrollY;
+    const y = scrollY, side = document.querySelector('.live-side'), sy = side ? side.scrollTop : 0;
     document.querySelector('main.wrap').innerHTML = neu.innerHTML;
     foldsApply();
+    holdApply();
+    // la imagen que ya estaba vuelve al instante: sin saltos al refrescar
+    document.querySelectorAll('.snap').forEach(b => snapPaint(b.dataset.snap));
+    const side2 = document.querySelector('.live-side');
+    if (side2) side2.scrollTop = sy;
     scrollTo(0, y);
   } catch (e) {}
 }
@@ -871,12 +876,12 @@ def manual_html(cam, params_meta, profile, on, ctx=None, hold=None):
     h = [f"<details class='fold tool' id='vv-{cid}'><summary><span class=btnlike>Ver en vivo y ajustar</span>"
          f"<span class=s-sub>imagen de la cámara, ajuste manual y últimas placas</span></summary>"
          f"<div class='inner live'><div class=live-main><div class=snap data-snap='api/captura?camara={cid}'>"
-         f"<img alt='Imagen actual de la cámara' hidden><div class=snap-msg>Cargando la imagen de la cámara…</div>"
+         f"<div class=snap-view><img alt='Imagen actual de la cámara' hidden>"
+         f"<div class=snap-msg>Cargando la imagen de la cámara…</div></div>"
          f"<div class=snap-bar><span class=t-sub data-snap-at></span>"
-         f"<span class=snap-btns><button type=button data-snap-go>Actualizar imagen</button>"
-         f"<button type=button data-snap-live>Ver en vivo</button></span></div></div>"
+         f"<button type=button data-snap-live>Ver en vivo</button></div></div>"
          f"<p class=t-sub style='margin:8px 0 0'>Tres o cuatro imágenes por segundo durante 2 minutos; después queda "
-         f"en pausa hasta tocar <b>Ver en vivo</b> otra vez. No se guarda nada.</p>"
+         f"en pausa hasta tocar <b>Ver en vivo</b> otra vez; en pausa se renueva cada 15 segundos. No se guarda nada.</p>"
          f"<!--placas--></div>"
          f"<div class=live-side id='mn-{cid}'><h3>Ajuste manual</h3>"
          f"<p class=t-sub>Mueve un control y toca <b>Aplicar</b>: va a la cámara y queda en la bitácora.{where}</p>"]
