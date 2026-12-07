@@ -163,23 +163,26 @@ def in_lane_zone(lines, vrect):
     return xs[0] <= bx <= xs[-1]
 
 
-def pick_examples(rows):
-    """Ejemplos honestos de una configuracion: la mejor, la tipica (calidad
-    mediana) y la peor lectura. rows: dicts con crop_path, format_ok, quality.
-    Devuelve [(etiqueta, row)] sin repetir foto."""
-    rows = [r for r in rows if r["crop_path"]]
-    if not rows:
-        return []
-    key = lambda r: (r["format_ok"] or 0, r["quality"] or 0)
-    by_q = sorted(rows, key=lambda r: r["quality"] or 0)
-    picks = [("Mejor", max(rows, key=key)), ("Típica", by_q[len(by_q) // 2]),
-             ("Peor", min(rows, key=key))]
-    out, seen = [], set()
-    for label, r in picks:
-        if r["crop_path"] not in seen:
-            seen.add(r["crop_path"])
-            out.append((label, r))
-    return out
+def zone_metrics(jpeg, vrect):
+    """Brillo de la zona donde suele ir la placa (franja central baja del
+    vehiculo) en la foto completa. Sirve cuando la camara no detecto placa y
+    no hay recorte. vrect: rectangulo del vehiculo en coordenadas 0-1000."""
+    try:
+        x, y, w, h = (float(vrect[k]) for k in ("X", "Y", "width", "height"))
+    except (KeyError, ValueError, TypeError):
+        return {}
+    if w <= 0 or h <= 0:
+        return {}
+    g = _gray(Image.open(io.BytesIO(jpeg)))
+    H, W = g.shape
+    x0, x1 = int((x + w * 0.3) / 1000 * W), int((x + w * 0.7) / 1000 * W)
+    y0, y1 = int((y + h * 0.5) / 1000 * H), int((y + h) / 1000 * H)
+    z = g[max(0, y0):min(H, y1), max(0, x0):min(W, x1)]
+    if z.size < 100:
+        return {}
+    return {"zone_mean": round(float(z.mean()), 1),
+            "zone_clip_hi": round(float((z >= 250).mean()), 4),
+            "zone_p95": round(float(np.percentile(z, 95)), 1)}
 
 
 def split_images(images, pictures):

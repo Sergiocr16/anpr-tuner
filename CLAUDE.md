@@ -34,17 +34,21 @@ usuario, nunca un experimento. **Nunca** activar el relé para probar.
   `data/<cam>/AUTH_LOCK` y todo se detiene hasta `tuner.py unlock`. No agregar
   reintentos de autenticación. El formulario del panel hace **una sola**
   consulta de prueba por envío.
-- **Un parámetro por experimento.** La línea base y la prueba se comparan en
-  el mismo bloque y con la misma iluminación. La métrica es la tasa de texto
-  con formato de placa CR, o la precisión si hay ≥10 validaciones por lado.
-  La confianza que reporta la cámara **no** decide nada. Que haya texto no
-  quiere decir que la lectura sea correcta.
-- **Ante una duda, revertir.** Un resultado inconcluso vuelve a la
-  configuración estable. Un error de comunicación al escribir suspende el
-  afinado y restaura la configuración.
+- **Las reglas del control viven en `reglas.yaml`**, no en el código: umbrales,
+  escaleras de palancas, juicio y frenos. Un ajuste de criterio es un cambio en
+  ese archivo, con el dato que lo justifica en el commit.
+- **Un cambio a la vez, y se juzga con lecturas reales.** La métrica es la
+  tasa de vehículos leídos con formato de placa CR. La confianza que reporta
+  la cámara **no** decide nada.
+- **Ante una duda, revertir.** Un cambio que no quitó el problema, o que no
+  se pudo juzgar, se deshace. Un error de comunicación al escribir suspende el
+  servicio y devuelve la cámara a su respaldo.
+- **Ni placas ni fotos en disco.** De cada vehículo se guardan solo números
+  (tabla `readings`). El texto de la placa vive en memoria 24 h para detectar
+  lecturas a un carácter de otra. No agregar nada que escriba texto de placa,
+  recortes, capturas ni eventos crudos. Nada sale a servicios externos.
 - **Credenciales solo en `.env`** (600, gitignoreado), nunca en logs, HTML,
-  commits ni mensajes. **Placas e imágenes solo en `data/`** (700,
-  gitignoreado): son datos personales y no salen a servicios externos.
+  commits ni mensajes.
 - Código y comentarios en **español**, sin tildes en los comentarios de
   Python. Los textos del panel sí llevan tildes. Sin dependencias fuera de
   los paquetes Debian `python3-requests python3-yaml python3-numpy
@@ -52,53 +56,110 @@ usuario, nunca un experimento. **Nunca** activar el relé para probar.
 
 ## Arquitectura
 
-Un solo proceso: `tuner.py run --serve`.
+Un solo proceso: `tuner.py run --serve`. Un solo modo de trabajo: el control
+continuo. (El modo anterior de pruebas de un día, bloques y experimentos se
+retiró el 2026-12-07.)
 
 | Módulo | Qué hace |
 |---|---|
 | `tuner.py` | CLI y servidor del panel (`PanelHandler`, `start_panel`, `connect_camera`) |
-| `anpr_tuner/config.py` | `cameras.yaml` (bloques, modos, límites, `session_hours`) y `.env` |
+| `reglas.yaml` | Criterio del control: contexto, base, medición, juicio, frenos, pasos y escaleras |
+| `anpr_tuner/control.py` | Funciones puras: `context_of`, `assess`, `decide`, `judge`, `prob_better` |
+| `anpr_tuner/engine.py` | `Agent`: medir → evaluar → cambiar → juzgar → conservar/revertir; perfiles y respaldo |
+| `anpr_tuner/config.py` | `cameras.yaml` (modo, parámetros permitidos, límites) y `.env` |
 | `anpr_tuner/isapi.py` | Cliente digest, lista negra de escritura, candado de 401, set_credentials en caliente |
-| `anpr_tuner/discovery.py` | Descubrimiento solo lectura, respaldo `configurationData`, `verify_writes` |
+| `anpr_tuner/discovery.py` | Descubrimiento solo lectura, roles por etiqueta, `verify_writes` |
 | `anpr_tuner/events.py` | `alertStream` (multipart leído con `raw.read1`, una conexión, reconexión con espera creciente) |
-| `anpr_tuner/quality.py` | Métricas de placa y escena (estimaciones), diagnósticos A–F, formato CR, zona del carril |
-| `anpr_tuner/engine.py` | `Agent`: ciclo observar → medir → cambiar → comparar → conservar/revertir |
-| `anpr_tuner/store.py` | SQLite: events, configs, experiments, changes, stable, sessions, state |
-| `anpr_tuner/scenes.py` | Horario de escenas para producción: plan, aplicar, revertir |
-| `anpr_tuner/backups.py` | Respaldos manuales (horario, 6 escenas, video): crear y restaurar |
-| `anpr_tuner/report.py` | Panel HTML por bloque y por día (estilo aditum-gate), generado en cada request |
+| `anpr_tuner/quality.py` | Métricas de placa, escena y zona del vehículo, diagnósticos, formato CR, zona del carril |
+| `anpr_tuner/store.py` | SQLite: readings, steps, changes, configs, stable, state |
+| `anpr_tuner/scenes.py` | Utilidades de escena (cambiar, comparar documentos) |
+| `anpr_tuner/backups.py` | Respaldos (horario, 6 escenas, video): crear y restaurar |
+| `anpr_tuner/report.py` | Panel HTML (estilo aditum-gate), generado en cada request |
 
-Flujo:
+### Ciclo del control (`Agent._tick_auto`, cada 15 s)
 
-- El hilo de `AlertStream` entrega eventos a `Agent.on_event`. Al llegar el
-  XML del evento llama `Agent.on_detect`, que toma una captura del video por
-  si el evento no trae la foto completa.
-- El hilo principal llama `Agent.tick()` cada 15 s.
-- El panel corre en un hilo del mismo proceso y comparte el `Store`.
+1. **Contexto** `dia` | `noche` según la imagen (saturación de la foto < 4 =
+   infrarrojo). Lo mide cada evento y, sin tránsito, una captura cada 2 min que
+   no se guarda. Cambia solo con 2 mediciones seguidas.
+2. **Perfil del contexto** (`stable["ctx:<ctx>"]`): la escena y sus valores.
+   La primera vez es la escena base de `reglas.yaml` (día `normal`, noche
+   `frontlight`) tal como la tiene la cámara; queda también en
+   `stable["base:<ctx>"]`. Cada escena guarda su propio juego de ajustes en la
+   cámara, así que lo que se cambia de día no toca la noche.
+3. **Evaluar** (`control.assess`): últimas lecturas en carril con la config
+   actual. Problemas: `quemada`, `oscura` (por el recorte de la placa) y
+   `sin_lectura` (tasa baja sin causa visible).
+4. **Decidir** (`control.decide`): primer peldaño de la escalera
+   `escaleras.<ctx>.<problema>` con un valor nuevo dentro del rango de la
+   cámara y de `limits`, y sin veto.
+5. **Juzgar** (`control.judge`) con las lecturas posteriores: se conserva (y
+   pasa al perfil) o se revierte (y queda vetado unas horas). Todo queda en la
+   tabla `steps` (bitácora) y cada escritura en `changes`.
+6. **Frenos:** estabilización, espera entre pasos, máximos por hora y día,
+   vaivén (congela) y freno general (si con el perfil ajustado se lee peor que
+   con la base, vuelve a la base y congela).
 
-### Pruebas (sesiones)
+### Encender, apagar y red de seguridad
 
-- Una prueba se inicia desde el panel (`POST /api/prueba/iniciar`). El panel
-  pide IP, usuario y contraseña, hace una consulta a `deviceInfo` y, si
-  responde, guarda los datos en `.env`. Dura `session_hours` (24) y recorre
-  los 9 bloques de `tuning_windows`.
-- **Sin prueba activa el motor no experimenta:** restaura `__default__` (la
-  configuración inicial) y solo observa.
-- `stable[<bloque>]` persiste entre pruebas. El Día 2 parte de lo mejor del Día 1.
-- Eventos y experimentos llevan `session_id`. El panel filtra por día o
-  muestra todo.
+- **Encender** (`POST /api/auto/encender`, `tuner.py auto on`): crea un
+  respaldo completo (`backups.create`) y guarda su id en `state.auto`.
+- **Apagar**, **detener el proceso**, **suspender** o **error de
+  comunicación**: `Agent.to_original` restaura ese respaldo. La cámara queda
+  como antes del servicio. Al detener el proceso el interruptor sigue
+  encendido: al arrancar se reaplica el perfil.
+- Solo el motor escribe. Panel y CLI dejan un pedido en `state`
+  (`auto_request`, `backup_request`, `verify_request`) y `tick()` lo ejecuta.
+- Riesgo conocido: si la Pi se queda sin energía, la cámara queda con el
+  último perfil hasta que vuelva.
+
+### Lecturas
+
+- Una **pasada** = un vehículo. La cámara manda un evento por segundo mientras
+  lo ve; eventos a menos de `medicion.pasada_s` cuentan una sola vez, y como
+  leída si alguno salió bien (`Agent._on_event`).
+- Los vehículos sin placa detectada no traen recorte: no se sabe por la placa
+  si estaba quemada. Se mide la zona central baja del vehículo
+  (`quality.zone_metrics`); hoy solo se registra (`medicion.usar_zona: false`).
+- Toda consulta que mida usa `Store.readings`, que ya filtra `ignored is null`
+  (otro carril).
+
+### Entrenamiento (etapa actual)
+
+El agente (Claude) supervisa con `tuner.py auto estado|bitacora` y
+`tuner.py simular` (solo números), prueba cambios con
+`tuner.py --camera <id> auto probar <rol> <valor>` (mismos límites, juicio y
+bitácora que una regla) y deja cada hallazgo en `reglas.yaml`. El agente **no**
+ve fotos ni placas. Cuando pasen varios días sin correcciones, el servicio
+queda solo.
 
 ### Panel
 
 - `127.0.0.1:8090`. Login básico **opcional**: solo si `PANEL_USER`/`PANEL_PASS`
   están definidos en `.env` (vacíos = uso local sin login). Exponerlo por
   RemoteIoT sin definirlos lo deja abierto.
-- Solo sirve `/`, `/static/aditum-logo.png` y JPG de `captures/` y `snapshots/`.
-  Nunca `tuner.db`, XML, respaldos, el log ni `.env`.
+- Solo sirve `/`, `/api/estado` y `/static/aditum-logo.png`. Nunca
+  `tuner.db`, XML, respaldos, el log ni `.env`. No hay fotos que servir.
 - Los POST exigen la cabecera `X-Requested-With: anpr-tuner` (protección CSRF).
 - Para verlo de forma remota se usa un mapeo TCP **aparte** de RemoteIoT hacia
   el 8090. No tocar el servicio HTTP de RemoteIoT ni el nginx de aditum-gate:
   el self-update de aditum-gate reescribe ese nginx.
+
+### Varias cámaras (entrada y salida)
+
+- Cada cámara es una entrada en `cameras.yaml`, con su prefijo en `.env`, su
+  `data/<id>/`, sus perfiles y sus respaldos. El panel muestra una pestaña por
+  cámara (`?camara=<id>`) y otra para agregar (`?camara=__nueva`). Máximo 4.
+- **Agregar** (`POST /api/camara/agregar`, solo con `run --serve`): una
+  consulta a `deviceInfo`; copia modo y límites de la primera cámara, guarda
+  `cameras.yaml.bak` y la suma al motor en caliente. Arranca el descubrimiento
+  automático (solo lectura).
+- **Verificar parámetros** (`/api/camara/verificar`): `discovery.verify_writes`
+  con diario en el `tick`. No corre con el modo continuo encendido.
+- **Cambiar nombre** cambia solo `location`. El `id` no cambia.
+- **Eliminar**: el motor apaga el modo continuo (cámara a su respaldo), la
+  quita de `cameras.yaml` y `.env`, y mueve `data/<id>/` a `data/_eliminadas/`.
+- Respaldos manuales: crear y restaurar quedan desactivados con el modo
+  continuo encendido.
 
 ## Operación en la Pi
 
@@ -106,11 +167,14 @@ Flujo:
 cd ~/anpr-tuner
 (setsid nohup python3 -I tuner.py run --serve --bind 127.0.0.1 --port 8090 >> data/run.out 2>&1 < /dev/null &)
 kill $(pgrep -f "^python3 -I tuner.py run")   # detener (el ^ evita matar el propio shell)
-while pgrep -f "^python3 -I tuner.py run" >/dev/null; do sleep 1; done   # esperar: al detenerse restaura la camara y libera el 8090
+while pgrep -f "^python3 -I tuner.py run" >/dev/null; do sleep 1; done   # esperar: al detenerse restaura las camaras (~30 s c/u)
 tail -f data/run.out
+python3 -I tuner.py auto estado      # calidad por contexto y perfil
+python3 -I tuner.py auto bitacora    # pasos: motivo, cambio, resultado
 ```
 
-Sin sudo no hay arranque automático tras un reinicio. Con sudo: `deploy/anpr-tuner.service`.
+Un cambio en el código o en `reglas.yaml` exige reiniciar el proceso. Sin sudo
+no hay arranque automático tras un reinicio. Con sudo: `deploy/anpr-tuner.service`.
 
 ## Verificación antes de dar algo por terminado
 
@@ -122,176 +186,56 @@ python3 -m unittest discover -s tests      # sin red; incluye endpoints HTTP del
 Los tests sandboxean `data/` y `.env` en directorios temporales. **Nunca**
 probar contra la `data/` ni el `.env` reales.
 
-### Varias cámaras (entrada y salida)
-
-- Cada cámara es una entrada en `cameras.yaml`. Tiene su propio prefijo en
-  `.env`, su `data/<id>/`, sus pruebas, sus respaldos y su modo de tránsito. El
-  panel muestra una pestaña por cámara (`?camara=<id>`) y otra para agregar
-  (`?camara=__nueva`).
-- **Agregar cámara** (`POST /api/camara/agregar`, solo con `run --serve`): hace
-  una consulta a `deviceInfo`. Si responde, agrega al final de `cameras.yaml`
-  una copia de la primera cámara (bloques, grupos, límites y modo; sin
-  `lane_x` ni `known_plates`), guarda `cameras.yaml.bak` y la suma al motor en
-  caliente (`srv.add_camera`). Arranca el descubrimiento automático (solo
-  lectura). Máximo 4 cámaras.
-- **Verificar parámetros** (`POST /api/camara/verificar`, `state.verify_request`):
-  el motor corre `discovery.verify_writes` con diario en su `tick` (bloquea el
-  ciclo unos minutos) y recarga `ag.params`. No corre con una prueba en curso.
-- **Cambiar nombre** (`/api/camara/renombrar`): cambia solo `location` en
-  `cameras.yaml` (`config.rename_camera_text`). El `id` no cambia: de él dependen
-  `data/<id>/` y `.env`.
-- **Eliminar** (`/api/camara/eliminar`): no se permite con una prueba en curso
-  ni si es la única cámara. Lo ejecuta el ciclo del motor (`removals` en
-  `cmd_run`), que deja la cámara en `__default__`, para su stream, la quita de
-  `cameras.yaml` y sus credenciales de `.env`, mueve `data/<id>/` a
-  `data/_eliminadas/<id>-<fecha>/` y borra sus filas (`Store.delete_camera`,
-  conserva `changes`).
-- La tarjeta de respaldos se ve siempre. Crear y Restaurar quedan desactivados
-  (con el motivo) si hay prueba en curso o si el horario no está verificado.
-- Dos pestañas con IPs distintas **no** sirven: escriben la misma cámara.
-
-### Experimentos que cruzan bloques (ambos modos)
-
-- Un experimento nunca se cierra por cambio de bloque, fin de la prueba o
-  reinicio del motor: se pausa (`Agent._park`, `state.paused_experiments` por
-  bloque o grupo) y se reanuda cuando vuelve su bloque con una prueba en curso.
-  Después de `experiment_max_days` se decide con lo que haya.
-- No se empieza un cambio si al bloque le quedan menos de
-  `start_margin_minutes` (15), salvo que el bloque siguiente sea del mismo
-  grupo (`_unit_ends_soon`).
-
-### Modo bajo tránsito (condominios pequeños)
-
-Con 10–40 carros al día, 9 bloques × 30 de base + 30 de prueba nunca se
-completan. `low_traffic: auto|on|off` (auto = menos de `low_traffic_per_day`
-vehículos/día en los últimos 7 días; el motor lo guarda en `state.low_traffic`):
-
-- **Grupos de luz** (`light_groups`: noche, transición, día): se afina el grupo
-  completo. La línea base son los últimos 14 días del grupo. `experiments.windows`
-  (`,v1,v2,`) guarda las ventanas, y lo conservado va a `stable` de todas ellas.
-  Las consultas por bloque usan `store.WIN_MATCH`.
-- **Residentes como validación** (`quality.resident_labels`): una lectura a un
-  carácter de otra vista ≥2 veces y al menos el doble cuenta como mal leída
-  (CCQ385 junto a CCO385). Éxito por vehículo = formato de placa y no mal leída.
-- **Decisión secuencial** (`Agent._finish_lt`): desde `low_traffic_min_samples`
-  (8) por lado. Se conserva si P(mejora) ≥ 0.95 y se revierte si ≤ 0.10 (Beta,
-  `prob_better`). La calidad de placa decide solo si la lectura empata. Si no
-  hay claridad, se sigue juntando hasta `low_traffic_max_samples` o
-  `experiment_max_days`; después queda inconcluso y se revierte.
-- **Comparación bloque por bloque** (`_lt_stats(like=...)`): la línea base del
-  grupo se pondera con la mezcla de bloques en que cayeron los carros del
-  candidato (post-estratificación). Así un cambio probado en un bloque difícil
-  no se compara contra el promedio del grupo. `result.baseline.rate_pooled`
-  guarda la tasa sin ponderar.
-- **Pausa:** fuera de su grupo el experimento pasa a `state.paused_experiments`
-  y la cámara vuelve a la estable del bloque. Al volver al grupo se reanuda. Al
-  detener el motor también se pausa (`Agent.shutdown`).
-- La prueba dura siempre `session_hours` (un día). Al terminar, el experimento
-  sin decidir queda en pausa y se reanuda en la prueba siguiente, salvo que la
-  config de partida haya cambiado (respaldo restaurado), el día se haya
-  borrado o pasen `experiment_max_days`.
-
-### Horario de escenas de la cámara
-
-Con `DisplayParamSwitch` en `month`, la cámara elige la escena por hora
-(`mountingScenario`: normal, frontlight…) y **rechaza todo cambio de imagen**
-con `403 invalidDisplayParameterSwitch` (firmware V5.8.61). Cada escena guarda
-su propio juego de ajustes. Reglas en `engine.py`:
-
-- Con el horario activo, los parámetros de imagen los gobierna la cámara: se
-  leen como `None`, no se comparan ni se restauran.
-- Para ajustar, el motor guarda los valores de la escena activa
-  (`state.scene_pin`), desactiva el horario y cambia.
-- Para volver a una config con horario activo (p. ej. `__default__`), primero
-  devuelve los valores del pin y después reactiva el horario. Así nunca se
-  escriben valores de una escena en otra.
-- `scene_schedule` y `scene` son roles de control: nunca son experimentos.
-- `verify-writes` desactiva el horario para probar y lo deja como estaba.
-
-### Producción con el horario de la cámara (`scenes.py`)
-
-- **Plan:** franjas a partir de `stable[<bloque>]`. Un bloque con config
-  propia (tomada con el horario en `disable`) va a una escena libre
-  (`custom1`, `custom2`…). Un bloque sin ella conserva la escena original de
-  esa hora. El máximo de franjas sale de las capacidades
-  (`TimeRangeList size`, 4 en esta cámara). Si sobran franjas, se une la de
-  menos tránsito a su vecina y queda en `notes`.
-- **Aplicar:** respalda en `data/<cam>/respaldo_escenas/<fecha>/` el horario
-  original y cada escena que lee o escribe (`state.scene_backup`). Copia
-  completa la escena de origen a la escena libre, aplica encima los valores
-  ganadores y escribe el horario, igual en los 12 meses. Relee y, ante un
-  error, revierte.
-- **Revertir** (también `tuner.py rollback`): devuelve las escenas y el
-  horario desde el respaldo y verifica la relectura.
-- Solo el motor escribe: el panel (`/api/escenas/aplicar|revertir`) y
-  `tuner.py escenas aplicar|revertir` dejan `state.scene_request` y `tick()`
-  lo ejecuta. `tuner.py escenas plan` es solo lectura.
-- Respaldos manuales (`backups.py`, tarjeta "Respaldos de la cámara",
-  `tuner.py respaldo lista|crear|restaurar|borrar <id>`): guardan el horario, el
-  documento de imagen de cada escena y el del video en `data/<cam>/respaldos/`.
-  Restaurar verifica la relectura y redefine `__default__`. Siguen el mismo
-  patrón de pedido (`state.backup_request`) y no corren durante una prueba.
-- No se aplica con una prueba en curso ni junto con `finalize`. Los parámetros
-  de video (fps, calidad) no van por escena.
-
 ## Estado contra la cámara real (iDS-2CD7A46G0/P-IZHSY, V5.8.61)
 
-- Verificados (2026-12-04): horario y escena, día/noche y su sensibilidad,
-  modo de exposición, iris, WDR, nitidez, ganancia, obturador, brillo,
-  contraste, HLC, modo de luz suplementaria, calidad y fps.
-- Verificados además (2026-12-03): supresión de sobreexposición, HLC
-  encendido/apagado, modo y niveles de reducción de ruido (espacial y
-  temporal) y luz IR. La luz IR y el modo de ruido se verifican, pero no son
-  experimentos: no están en `MOVES`.
-- No verificados:
-  - resolución (`500 deviceError`: el PUT cambia solo el ancho);
-  - bitrate (no se aplica; probablemente el stream está en VBR);
-  - modo WDR (`400 HLCNotDisable`);
-  - BLC (se acepta, pero se relee `false`).
-
-  WDR, HLC y BLC se excluyen entre sí, y para ANPR Hikvision recomienda WDR y
-  BLC apagados.
-- Dirección de cada ajuste (`engine.MOVES`): sale del FAQ ANPR de Hikvision
-  UD36170B V2.1, del boletín ANPR de Hikvision Oceania y del white paper LPC de
-  Axis (fuentes en el comentario del código).
-- El shutter tiene tope en 1/250 (`limits.exposure_time.maximum: 0.004` en
-  `cameras.yaml`) por la velocidad en la aguja.
+- Dos cámaras: `entrada_principal` (Salida, .20) y `entrada` (.21). Venían con
+  el horario de escenas en `disable` y la escena fija `backlight`.
+- Verificados (2026-12-03/04): horario y escena, día/noche y su sensibilidad,
+  modo de exposición, iris, nivel WDR, nitidez, ganancia, obturador, brillo,
+  contraste, HLC y su nivel, supresión de sobreexposición, modo de reducción
+  de ruido, modo de luz suplementaria y su regulación, calidad y fps.
+- Verificados (2026-12-07): brillo IR haz alto y bajo
+  (`highIrLightBrightness`, `lowIrLightBrightness`; solo aparecen con la
+  regulación en `manual`), nivel de reducción de ruido general, antiniebla y
+  su nivel, nivel de iris automático, modo de iris, saturación, escala de
+  grises y demora día/noche. Los que no están en una escalera se pueden probar
+  con `auto probar`.
+- No verificados: resolución (`500 deviceError`), bitrate (no se aplica, VBR),
+  modo WDR (`400`), BLC (se relee `false`). Zoom y enfoque: `zoomFocus`
+  responde 403.
+- Con el horario `month` activo la cámara rechaza todo cambio de imagen con
+  `403 invalidDisplayParameterSwitch`; por eso el control lo desactiva.
+- El obturador tiene tope en 1/250 (`limits.exposure_time.maximum: 0.004` en
+  `cameras.yaml`) por la velocidad en la aguja. La exposición está en `auto`.
 - La exportación `configurationData` responde 400: el respaldo son los XML
-  del descubrimiento.
-
-### Eventos y fotos
-
-- **`alertStream`:** este firmware manda `EventNotificationAlert` con
-  `eventType` ANPR (`licensePlate`, `confidenceLevel`, `direction`, `line`) y
-  hasta 2 fotos: el recorte de la placa y `detectionPicture`, o
-  `vehiclePicture` si no hay placa. Además envía un latido `videoloss` cada
-  ~10 s.
-- **Lectura del stream:** con `iter_content(16384)` los eventos llegaban ~5 min
-  tarde, porque esperaba a juntar 16 KB. Por eso se lee con `raw.read1`.
+  de `backups.py`.
+- **`alertStream`:** `EventNotificationAlert` con `eventType` ANPR y hasta 2
+  fotos (recorte de placa y `detectionPicture`). Sin placa detectada no llega
+  recorte. Latido `videoloss` cada ~10 s. Con `iter_content` los eventos
+  llegaban ~5 min tarde; por eso se lee con `raw.read1`.
 - **Hora:** la Pi corre en UTC. `tuner.py` fija la zona del proceso desde
-  `utc_offset_hours` (`set_local_tz`), y logs, panel y archivos van en hora
-  local.
-- **Zona del carril:** la cámara reporta `line=1` para todo vehículo, incluso
-  en otro carril. La zona válida sale de las líneas de carril del VCA
-  (`/ISAPI/Traffic/channels/1/vehicleDetect`, solo GET, cada 30 min). Un
-  vehículo cuenta si el punto inferior central de su `vehicelRect` (así lo
-  escribe la cámara) queda entre la primera y la última línea. Si no, se
-  guarda con `events.ignored = "otro carril"` y queda fuera de métricas,
-  diagnósticos y panel. `lane_x` en `cameras.yaml` es la alternativa manual.
-  Toda consulta que mida debe filtrar `ignored is null`.
-- **Fotos:** solo se guarda el recorte de la placa. La foto completa se mide y
-  se descarta. `retention_days` se aplica una vez al día y conserva los
-  recortes de experimentos y el mejor por config y bloque. Con menos de 1 GB
-  libre no se guardan fotos.
-- **Diagnóstico:** `raw_events/` guarda los primeros eventos crudos y
-  `raw_events/partes.log` las partes que el parser no reconoce (sin datos
-  personales).
+  `utc_offset_hours` (`set_local_tz`).
+- **Zona del carril:** la cámara reporta `line=1` para todo vehículo. La zona
+  válida sale de las líneas de carril del VCA
+  (`/ISAPI/Traffic/channels/1/vehicleDetect`, solo GET, cada 30 min) y del
+  punto inferior central de `vehicelRect` (así lo escribe la cámara).
+  `lane_x` en `cameras.yaml` es la alternativa manual.
+- **Diagnóstico sin datos personales:** `raw_events/partes.log` (tipo y tamaño
+  de partes no reconocidas) y `raw_events/estructura.log` (nombres de etiquetas
+  de los primeros eventos, nunca valores).
+- Datos del 4 al 7 de diciembre de 2026 (antes del modo continuo, por
+  vehículo): Salida 66 % de día y 54 % de noche; Entrada 82 % y 67 %. Casi
+  ninguna placa leída se ve quemada u oscura: el problema dominante es el
+  vehículo sin placa detectada.
+
+## Red de cámaras con repetidores
+
+Si las cámaras llegan por Wi‑Fi mediante repetidores Cudy, el procedimiento
+(IP fijas, cada repetidor directo al router, contraseña de admin) está en
+`docs/red-repetidores-cudy.md`. Es una tarea de red: requiere autorización.
 
 ## Pendiente
 
-- Zoom y enfoque: `PTZCtrl/.../zoomFocus` responde 403 y
-  `focusConfiguration` no tiene capacidades. Hoy no se ajustan.
-- `finalize` (horario aplicado desde el motor) y el horario de escenas son
-  dos caminos de producción. El de escenas es el recomendado para esta cámara.
-- Región de captura, dirección del carril y tamaño de placa (polígonos): no
-  implementado. El motor solo ajusta parámetros escalares.
+- Validar `usar_zona` (¿la zona del vehículo predice la placa quemada?) con
+  lecturas de noche.
+- Zoom, enfoque, región de captura y tamaño de placa: no se ajustan.

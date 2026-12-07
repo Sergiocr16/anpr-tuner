@@ -3,43 +3,16 @@ y ningun parametro escribible."""
 import os
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, time
 
 import yaml
 
-DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
-# observation: solo mide. supervised: propone y espera aprobacion.
-# commissioning: puesta en marcha, experimenta y revierte solo (autorizado por el
-# usuario). production: horario congelado, cambios conservadores.
-MODES = ("observation", "supervised", "commissioning", "production")
-OPTICAL = {"zoom", "focus"}  # tras cambiar zoom hay que re-enfocar y re-medir
+# observation: solo mide. auto: control continuo (el panel lo enciende y apaga).
+MODES = ("observation", "auto")
+LEGACY_MODES = {"supervised": "auto", "commissioning": "auto", "production": "auto"}
+
 
 class ConfigError(ValueError):
     pass
-
-
-def _hhmm(s):
-    try:
-        return datetime.strptime(str(s), "%H:%M").time()
-    except ValueError:
-        raise ConfigError(f"hora invalida: {s!r} (formato HH:MM)")
-
-
-@dataclass
-class Window:
-    name: str
-    days: list
-    start: time
-    end: time
-
-    def contains(self, dt):
-        """True si dt (hora local) cae en la ventana. Soporta ventanas que
-        cruzan medianoche (end < start): el dia que cuenta es el del inicio."""
-        t, wd = dt.time(), DAYS[dt.weekday()]
-        if self.start <= self.end:
-            return wd in self.days and self.start <= t < self.end
-        prev = DAYS[(dt.weekday() - 1) % 7]
-        return (wd in self.days and t >= self.start) or (prev in self.days and t < self.end)
 
 
 @dataclass
@@ -48,7 +21,6 @@ class Limit:
     maximum: float
     max_step: float
     stabilization_seconds: int = 20
-    autonomous_allowed: bool = False  # solo zoom/focus: default exige humano
 
 
 @dataclass
@@ -56,45 +28,14 @@ class Camera:
     id: str
     location: str
     env_prefix: str
-    windows: list
-    interval_minutes: int = 30
-    minimum_vehicle_samples: int = 30
-    best_results_to_keep: int = 3
     allowed_parameters: list = field(default_factory=list)
     limits: dict = field(default_factory=dict)
-    change_cooldown_minutes: int = 15
-    max_changes_per_day: int = 8
     operating_mode: str = "observation"
-    known_plates: list = field(default_factory=list)  # placas de prueba validadas
-    auto_rollback_drop: float = 0.20  # caida absoluta de tasa que fuerza revertir
-    default_max_step_fraction: float = 0.10  # paso max = 10% del rango real
-    baseline_samples: int = 30  # vehiculos de linea base por franja
-    session_hours: float = 24  # duracion de una prueba iniciada desde el panel
+    default_max_step_fraction: float = 0.05  # paso = 5% del rango real si reglas.yaml no fija otro
     # zona del carril manual: rango del centro horizontal del vehiculo
     # (coordenadas 0-1000). Sin lane_x se usan las lineas de carril del VCA de
-    # la camara. Fuera = otro carril: se guarda pero no cuenta.
+    # la camara. Fuera = otro carril: se registra pero no cuenta.
     lane_x: tuple = None
-    # Modo bajo transito (condominios pequenos): se afina por grupo de luz
-    # (light_groups: grupo -> ventanas) en vez de por ventana, se mide con
-    # lecturas confirmadas por repeticion (residentes) y se decide en cuanto la
-    # diferencia es clara. Un experimento puede durar varios dias: se pausa al
-    # salir de su grupo (o al terminar la prueba del dia) y se reanuda al
-    # volver, en esa prueba o en la siguiente. "auto" = activo si pasan menos
-    # de low_traffic_per_day vehiculos por dia (ultimos 7 dias).
-    low_traffic: str = "auto"
-    low_traffic_per_day: int = 150
-    low_traffic_min_samples: int = 8
-    low_traffic_max_samples: int = 40
-    experiment_max_days: float = 5  # un experimento sin decidir se cierra despues
-    start_margin_minutes: int = 15  # no empezar un cambio si el bloque esta por terminar
-    light_groups: dict = field(default_factory=dict)
-
-    def group_of(self, wname):
-        """(grupo, ventanas) al que pertenece una ventana; sin grupo, ella sola."""
-        for g, ws in self.light_groups.items():
-            if wname in ws:
-                return g, list(ws)
-        return wname, [wname]
 
     def in_lane(self, vrect):
         if not self.lane_x or not vrect:
@@ -108,24 +49,8 @@ class Camera:
         return self.lane_x[0] <= cx <= self.lane_x[1]
 
     def may_change(self, param):
-        return self.operating_mode in ("commissioning", "production", "supervised") and (
+        return self.operating_mode == "auto" and (
             "*" in self.allowed_parameters or param in self.allowed_parameters)
-
-    def autonomous(self):
-        return self.operating_mode in ("commissioning", "production")
-
-    def window_at(self, dt):
-        return next((w for w in self.windows if w.contains(dt)), None)
-
-    def slot_at(self, dt):
-        """Franja de analisis: ventana + bloque de interval_minutes."""
-        w = self.window_at(dt)
-        if not w:
-            return None
-        m = dt.hour * 60 + dt.minute
-        s = (m // self.interval_minutes) * self.interval_minutes
-        e = s + self.interval_minutes
-        return f"{w.name} {s // 60:02d}:{s % 60:02d}-{(e // 60) % 24:02d}:{e % 60:02d}"
 
 
 @dataclass
@@ -133,7 +58,7 @@ class Settings:
     data_dir: str
     utc_offset_hours: float
     cameras: list
-    retention_days: int = 30
+    retention_days: int = 14  # lecturas (solo numeros); la bitacora no se borra
 
 
 def load(path):
@@ -147,15 +72,8 @@ def load(path):
         if not cid or cid in ids:
             raise ConfigError(f"id de camara faltante o repetido: {cid!r}")
         ids.add(cid)
-        wins = []
-        for w in c.get("tuning_windows", []):
-            days = [d.lower() for d in w.get("days", DAYS)]
-            bad = [d for d in days if d not in DAYS]
-            if bad:
-                raise ConfigError(f"{cid}: dias invalidos {bad}")
-            wins.append(Window(w["name"], days, _hhmm(w["start"]), _hhmm(w["end"])))
-        # nombres de parametro = claves de verified_params.json (salen del
-        # descubrimiento contra la camara real). "all_verified" = todos.
+        # nombres de parametro = claves o roles de verified_params.json (salen
+        # del descubrimiento contra la camara real). "all_verified" = todos.
         allowed = c.get("allowed_parameters", [])
         allowed = ["*"] if allowed == "all_verified" else list(allowed)
         limits = {}
@@ -163,15 +81,15 @@ def load(path):
             if not lim.get("enabled", True):
                 continue
             L = Limit(float(lim["minimum"]), float(lim["maximum"]),
-                      float(lim["maximum_step_per_experiment"]),
-                      int(lim.get("stabilization_seconds", 20)),
-                      bool(lim.get("autonomous_allowed", False)))
+                      float(lim.get("maximum_step", lim.get("maximum_step_per_experiment", 1))),
+                      int(lim.get("stabilization_seconds", 20)))
             if not (L.minimum <= L.maximum and L.max_step > 0):
                 raise ConfigError(f"{cid}: limite incoherente para {p}")
             limits[p] = L
-        # Sin "limits" un parametro numerico usa el rango que reporta la propia
-        # camara y default_max_step; los limites de la config solo lo acotan.
+        # Sin "limits" un parametro usa el rango que reporta la propia camara;
+        # los limites de la config solo lo acotan.
         mode = c.get("operating_mode", "observation")
+        mode = LEGACY_MODES.get(mode, mode)
         if mode not in MODES:
             raise ConfigError(f"{cid}: operating_mode debe ser uno de {MODES}")
         lane_x = c.get("lane_x")
@@ -179,51 +97,16 @@ def load(path):
             if not (isinstance(lane_x, list) and len(lane_x) == 2 and 0 <= lane_x[0] < lane_x[1] <= 1000):
                 raise ConfigError(f"{cid}: lane_x debe ser [min, max] dentro de 0-1000")
             lane_x = (float(lane_x[0]), float(lane_x[1]))
-        lt = str(c.get("low_traffic", "auto")).lower()
-        lt = {"true": "on", "false": "off"}.get(lt, lt)
-        if lt not in ("auto", "on", "off"):
-            raise ConfigError(f"{cid}: low_traffic debe ser auto, on u off")
-        groups, seen = {}, set()
-        names = {w.name for w in wins}
-        for gname, ws in (c.get("light_groups") or {}).items():
-            ws = list(ws or [])
-            bad = [w for w in ws if w not in names or w in seen]
-            if bad or not ws:
-                raise ConfigError(f"{cid}: light_groups.{gname}: ventanas desconocidas o repetidas {bad}")
-            seen.update(ws)
-            groups[str(gname)] = ws
         prefix = c.get("env_prefix") or ("CAM_" + re.sub(r"\W", "_", cid).upper())
         cams.append(Camera(
-            id=cid, location=c.get("location", ""),
-            env_prefix=prefix,
-            windows=wins,
-            interval_minutes=int(c.get("interval_minutes", 30)),
-            minimum_vehicle_samples=int(c.get("minimum_vehicle_samples", 30)),
-            best_results_to_keep=int(c.get("best_results_to_keep", 3)),
-            allowed_parameters=allowed, limits=limits,
-            change_cooldown_minutes=int(c.get("change_cooldown_minutes", 15)),
-            max_changes_per_day=int(c.get("max_changes_per_day", 8)),
-            operating_mode=mode,
-            known_plates=[p.upper().replace("-", "").replace(" ", "")
-                          for p in c.get("known_plates", [])],
-            auto_rollback_drop=float(c.get("auto_rollback_drop", 0.20)),
-            default_max_step_fraction=float(c.get("default_max_step_fraction", 0.10)),
-            session_hours=float(c.get("session_hours", 24)),
-            lane_x=lane_x,
-            low_traffic=lt,
-            low_traffic_per_day=int(c.get("low_traffic_per_day", 150)),
-            low_traffic_min_samples=int(c.get("low_traffic_min_samples", 8)),
-            low_traffic_max_samples=int(c.get("low_traffic_max_samples", 40)),
-            experiment_max_days=float(c.get("experiment_max_days", c.get("low_traffic_max_days", 5))),
-            start_margin_minutes=int(c.get("start_margin_minutes", 15)),
-            light_groups=groups,
-            baseline_samples=int(c.get("baseline_samples",
-                                       c.get("minimum_vehicle_samples", 30))),
-        ))
+            id=cid, location=c.get("location", ""), env_prefix=prefix,
+            allowed_parameters=allowed, limits=limits, operating_mode=mode,
+            default_max_step_fraction=float(c.get("default_max_step_fraction", 0.05)),
+            lane_x=lane_x))
     dd = g.get("data_dir", "data")
     return Settings(data_dir=dd if os.path.isabs(dd) else os.path.join(base, dd),
                     utc_offset_hours=float(g.get("utc_offset_hours", -6)),
-                    cameras=cams, retention_days=int(g.get("retention_days", 30)))
+                    cameras=cams, retention_days=int(g.get("retention_days", 14)))
 
 
 def read_env(path):
@@ -295,9 +178,9 @@ def slug(name):
 
 
 def add_camera_text(path, cid, location):
-    """Texto de cameras.yaml con una camara nueva al final, copiando bloques,
-    grupos de luz, modo y limites de la primera camara (sin zona de carril ni
-    placas conocidas: son de cada camara). Valida el resultado; no escribe."""
+    """Texto de cameras.yaml con una camara nueva al final, copiando modo,
+    parametros permitidos y limites de la primera camara (sin zona de carril:
+    es de cada camara). Valida el resultado; no escribe."""
     with open(path) as f:
         text = f.read()
     raw = yaml.safe_load(text) or {}

@@ -1,0 +1,120 @@
+# Reglas del control continuo. Este archivo ES el "criterio" del servicio: lo
+# que mide, cuando actua, que cambia y cuando conserva o revierte. Se ajusta
+# con datos durante el entrenamiento (cada cambio con su motivo en el commit) y
+# despues corre solo, sin IA. Los nombres de palanca son roles de
+# data/<cam>/verified_params.json: una palanca que la camara no tiene
+# verificada simplemente se salta.
+
+contexto:
+  saturacion_noche: 4      # saturacion media de la escena menor a esto = imagen IR (noche)
+  confirmaciones: 2        # mediciones seguidas iguales para cambiar de contexto
+  captura_cada_s: 120      # sin transito, medir la escena con una captura (no se guarda)
+
+# Escena base por contexto. De ahi parte el servicio y a ella vuelve el freno general.
+base:
+  dia: normal
+  noche: frontlight
+
+# Escenas que la palanca "scene: otra" puede probar, en orden.
+escenas:
+  dia: [normal, backlight]
+  noche: [frontlight, normal, lowIllumination]
+
+medicion:
+  pasada_s: 8              # eventos seguidos a menos de esto son el mismo vehiculo (cuenta una vez)
+  ventana: 6               # ultimas lecturas en carril que se evaluan
+  minimo: 4                # con menos no se decide nada
+  vigencia_min: 120        # lecturas mas viejas que esto no cuentan
+  fraccion: 0.6            # parte de la ventana con el mismo problema para actuar
+  quemada:                 # placa sobreexpuesta (recorte de la placa leida)
+    clip_hi: 0.08          # fraccion de pixeles >=250
+    mean: 190              # brillo medio
+  oscura:
+    mean: 55
+  # Vehiculos sin placa detectada no traen recorte: se mide la zona central
+  # baja del vehiculo en la foto completa. Se registra siempre; solo decide si
+  # usar_zona es true (pendiente de validar con datos: de noche los faros
+  # tambien queman esa zona).
+  usar_zona: false
+  zona_quemada_clip_hi: 0.05
+  zona_oscura_mean: 30
+  # Lectura baja sin causa visible en la imagen: se explora con cautela.
+  sin_lectura:
+    ventana: 12
+    tasa_maxima: 0.5       # actua si la tasa de lectura de la ventana es menor o igual
+
+juicio:
+  lecturas: 8              # lecturas despues del cambio para juzgarlo
+  espera_max_min: 180      # sin suficientes lecturas en este tiempo: se revierte
+  mejora_defecto: 0.25     # baja minima de la fraccion con el problema
+  conservar_p: 0.35        # P(lee mejor) minima para conservar un cambio que quito el defecto
+  corte_p: 0.05            # P(lee mejor) tan baja con >=4 lecturas: revertir ya
+  exploracion_conservar_p: 0.85   # sin_lectura y pruebas del agente: solo si lee claramente mejor
+  exploracion_revertir_p: 0.25
+  exploracion_max: 30      # lecturas maximas antes de declarar inconcluso (se revierte)
+
+frenos:
+  estabilizacion_s: 30     # tras un cambio, las lecturas de este lapso no cuentan
+  espera_min: 5            # minutos minimos entre el fin de un paso y el siguiente
+  max_hora: 4
+  max_dia: 24
+  veto_horas: 6            # un paso revertido no se repite en ese contexto por este tiempo
+  veto_horas_exploracion: 72
+  oscilacion_min: 30       # quemada->oscura->quemada: congela este tiempo
+  # Freno general: si con el perfil ajustado se lee peor que con la base, volver a la base.
+  muestra_tasa: 20
+  caida_tasa: 0.20
+  congelar_horas: 2
+
+# Tamano del paso por palanca numerica (unidades de la camara). Sin entrada: 5% del rango.
+pasos:
+  ir_brightness: 20
+  ir_brightness_low: 20
+  gain: 10
+  brightness: 5
+  contrast: 5
+  hlc_level: 10
+
+# Escaleras: por contexto y problema, palancas en orden. Se toma la primera
+# que tenga un valor nuevo permitido y no este vetada. Formatos del segundo
+# elemento: -1/+1 = bajar/subir un paso; "=valor" = fijar ese valor; "otra" =
+# siguiente escena de la lista de arriba.
+# Direccion: exposure_time -1 = obturador mas rapido (menos luz y menos barrido).
+escaleras:
+  noche:
+    quemada:
+      - [supplement_light_mode, "=manual"]   # el brillo IR solo se puede fijar en manual
+      - [ir_brightness, -1]
+      - [ir_brightness_low, -1]
+      - [exposure_time, -1]
+      - [gain, -1]
+      - [scene, otra]
+      - [overexpose_suppress, +1]
+      - [brightness, -1]
+      - [hlc, +1]
+      - [hlc_level, +1]
+    oscura:
+      - [ir_brightness, +1]
+      - [ir_brightness_low, +1]
+      - [gain, +1]
+      - [exposure_time, +1]
+      - [scene, otra]
+      - [brightness, +1]
+    sin_lectura:
+      - [scene, otra]
+  dia:
+    quemada:
+      - [exposure_time, -1]
+      - [gain, -1]
+      - [scene, otra]
+      - [overexpose_suppress, +1]
+      - [brightness, -1]
+      - [hlc, +1]
+      - [hlc_level, +1]
+    oscura:
+      - [exposure_time, +1]
+      - [gain, +1]
+      - [scene, otra]
+      - [brightness, +1]
+    sin_lectura:
+      - [scene, otra]

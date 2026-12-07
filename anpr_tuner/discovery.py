@@ -60,7 +60,13 @@ ROLE_BY_TAG = {
     "WDRLevel": "wdr_level", "WDRMode": "wdr", "HLCLevel": "hlc_level",
     "BLCMode": "blc", "brightnessLevel": "brightness", "contrastLevel": "contrast",
     "SharpnessLevel": "sharpness", "SpectralLevel": "space_dnr",
-    "TemporalLevel": "time_dnr", "GeneralLevel": "dnr_level",
+    "TemporalLevel": "time_dnr", "GeneralLevel": "dnr_level", "generalLevel": "dnr_level",
+    "DehazeMode": "dehaze", "DehazeLevel": "dehaze_level", "autoIrisLevel": "auto_iris_level",
+    "pIrisType": "iris_mode", "saturationLevel": "saturation", "grayScaleMode": "gray_scale",
+    "nightToDayFilterTime": "day_night_delay",
+    # en este firmware el brillo IR tiene dos niveles (haz alto y bajo) y solo
+    # aparece en el documento con la regulacion en manual
+    "highIrLightBrightness": "ir_brightness", "lowIrLightBrightness": "ir_brightness_low",
     "IrcutFilterType": "day_night", "nightToDayFilterLevel": "day_night_sensitivity",
     "FocusStyle": "focus_mode", "MinFocusDistance": "focus_min_distance",
     "SupplementLightMode": "supplement_light", "irLightBrightness": "ir_brightness",
@@ -82,7 +88,8 @@ ROLE_BY_KEY = {
     "image:NoiseReduce/AdvancedMode/InterFrameNoiseReduceLevel": "time_dnr",
     "image:SupplementLight/supplementLightMode": "supplement_light",  # irLight | close
 }
-# Roles de control: el motor los maneja, nunca experimenta con ellos.
+# Roles de control. El horario lo maneja solo el motor; la escena es ademas
+# una palanca del control continuo (lista "escenas" de reglas.yaml).
 CONTROL_ROLES = ("scene_schedule", "scene")
 
 # Hojas que no son parametros de imagen (identificadores, nombres, regiones).
@@ -195,10 +202,8 @@ def run(client, outdir):
             summary["full_backup_sha256"] = hashlib.sha256(r.content).hexdigest()
     except isapi.IsapiError as e:
         summary["full_backup_error"] = str(e)
-    r = client.get(SNAPSHOT, timeout=(5, 20))
-    summary["snapshot_status"] = r.status_code
-    if r.status_code == 200:
-        _save(d, "snapshot", r.content, "jpg")
+    # la captura solo se prueba: no se guarda (las fotos no quedan en disco)
+    summary["snapshot_status"] = client.get(SNAPSHOT, timeout=(5, 20)).status_code
     summary["params_derived"] = len(params)
     with open(os.path.join(d, "summary.json"), "w") as f:
         json.dump(summary, f, indent=1, ensure_ascii=False)

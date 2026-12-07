@@ -1,0 +1,200 @@
+"""Control continuo: funciones puras que deciden con las reglas de reglas.yaml.
+
+No hablan con la camara ni con la base: reciben lecturas (dicts con numeros)
+y devuelven que problema hay, que palanca mover y si un cambio se conserva.
+El motor (engine.Agent) las llama y es el unico que escribe.
+
+Lectura = {"ts", "read", "format_ok", "suspect", "m": {metricas}}.
+Una lectura cuenta como buena si tiene formato de placa y no es sospechosa
+(a un caracter de otra lectura mas vista).
+"""
+import os
+
+import yaml
+
+RULES_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "reglas.yaml")
+CONTEXTS = ("dia", "noche")
+PROBLEMS = ("quemada", "oscura", "sin_lectura")
+EXPLORATION = ("sin_lectura", "manual")  # pasos sin defecto visible: exigen leer claramente mejor
+
+
+class RulesError(ValueError):
+    pass
+
+
+def load_rules(path=None):
+    with open(path or RULES_FILE) as f:
+        r = yaml.safe_load(f) or {}
+    for sec in ("contexto", "base", "escenas", "medicion", "juicio", "frenos", "escaleras"):
+        if not isinstance(r.get(sec), dict):
+            raise RulesError(f"reglas: falta la seccion {sec}")
+    r.setdefault("pasos", {})
+    for ctx in CONTEXTS:
+        if ctx not in r["base"]:
+            raise RulesError(f"reglas: falta base.{ctx}")
+        for prob, ladder in (r["escaleras"].get(ctx) or {}).items():
+            if prob not in PROBLEMS:
+                raise RulesError(f"reglas: problema desconocido {prob}")
+            for st in ladder or []:
+                if not (isinstance(st, list) and len(st) == 2):
+                    raise RulesError(f"reglas: peldano invalido en {ctx}.{prob}: {st}")
+    return r
+
+
+# ------------------------------------------------------------- contexto
+def context_of(sm, rules):
+    """dia | noche segun la foto completa (IR = imagen sin color). None sin foto."""
+    if not sm or sm.get("scene_sat") is None:
+        return None
+    return "noche" if sm["scene_sat"] < rules["contexto"]["saturacion_noche"] else "dia"
+
+
+class ContextTracker:
+    """Cambia de contexto solo tras N mediciones seguidas iguales."""
+
+    def __init__(self, current=None):
+        self.current, self.cand, self.count = current, None, 0
+
+    def observe(self, ctx, needed):
+        if ctx is None:
+            return self.current
+        if ctx == self.current:
+            self.cand, self.count = None, 0
+            return self.current
+        if ctx == self.cand:
+            self.count += 1
+        else:
+            self.cand, self.count = ctx, 1
+        if self.current is None or self.count >= needed:
+            self.current, self.cand, self.count = ctx, None, 0
+        return self.current
+
+
+# ------------------------------------------------------------ evaluacion
+def good(r):
+    return bool(r.get("format_ok")) and not r.get("suspect")
+
+
+def classify(r, rules):
+    """Problema visible en la imagen de UNA lectura: quemada | oscura | None."""
+    md, m = rules["medicion"], r.get("m") or {}
+    if m.get("mean") is not None:  # hay recorte de placa
+        if (m.get("clip_hi") or 0) > md["quemada"]["clip_hi"] or m["mean"] > md["quemada"]["mean"]:
+            return "quemada"
+        if m["mean"] < md["oscura"]["mean"]:
+            return "oscura"
+        return None
+    if md.get("usar_zona") and m.get("zone_mean") is not None:
+        if (m.get("zone_clip_hi") or 0) > md["zona_quemada_clip_hi"]:
+            return "quemada"
+        if m["zone_mean"] < md["zona_oscura_mean"]:
+            return "oscura"
+    return None
+
+
+def _median(v):
+    v = sorted(x for x in v if x is not None)
+    if not v:
+        return None
+    n = len(v)
+    return v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2
+
+
+def summary(rows, rules, problem=None):
+    """Numeros de un grupo de lecturas: los que se comparan antes/despues."""
+    n = len(rows)
+    ok = sum(1 for r in rows if good(r))
+    kinds = [classify(r, rules) for r in rows]
+    out = {"n": n, "ok": ok, "rate": round(ok / n, 3) if n else None,
+           "quemada": round(kinds.count("quemada") / n, 3) if n else 0.0,
+           "oscura": round(kinds.count("oscura") / n, 3) if n else 0.0}
+    for k in ("mean", "clip_hi", "contrast", "sharp"):
+        med = _median([(r.get("m") or {}).get(k) for r in rows])
+        if med is not None:
+            out[k] = round(med, 3)
+    if problem in ("quemada", "oscura"):
+        out["defect"] = out[problem]
+    return out
+
+
+def assess(rows, rules):
+    """rows: lecturas en carril desde el ultimo cambio, la mas nueva al final.
+    Devuelve (problema o None, resumen de la ventana que lo justifica)."""
+    md = rules["medicion"]
+    win = rows[-md["ventana"]:]
+    if len(win) >= md["minimo"]:
+        s = summary(win, rules)
+        for prob in ("quemada", "oscura"):
+            if s[prob] >= md["fraccion"]:
+                return prob, summary(win, rules, prob)
+    sl = md.get("sin_lectura") or {}
+    win = rows[-sl.get("ventana", 0):] if sl.get("ventana") else []
+    if sl and len(win) >= sl["ventana"]:
+        s = summary(win, rules, "sin_lectura")
+        if s["rate"] <= sl["tasa_maxima"]:
+            return "sin_lectura", s
+    return None, summary(rows[-md["ventana"]:], rules)
+
+
+# -------------------------------------------------------------- decision
+def decide(ctx, problem, rules, next_value, vetoed=()):
+    """Primer peldano de la escalera con un valor nuevo posible y sin veto.
+    next_value(role, spec, vetoed) -> (key, valor) o None (lo resuelve el motor con los
+    parametros verificados y los limites). Devuelve (role, key, valor) o None."""
+    for role, spec in (rules["escaleras"].get(ctx) or {}).get(problem) or []:
+        nv = next_value(role, spec, vetoed)
+        if nv is None:
+            continue
+        key, val = nv
+        if (key, str(val)) in vetoed:
+            continue
+        return role, key, val
+    return None
+
+
+def prob_better(k1, n1, k2, n2, draws=20000):
+    """P(tasa 2 > tasa 1) con priors Beta(1,1). Semilla fija: misma entrada,
+    misma decision."""
+    import numpy as np
+    rng = np.random.default_rng(12345)
+    a = rng.beta(k1 + 1, n1 - k1 + 1, draws)
+    b = rng.beta(k2 + 1, n2 - k2 + 1, draws)
+    return float((b > a).mean() + 0.5 * (b == a).mean())
+
+
+def judge(problem, before, after, rules, waited_min=0):
+    """kept | reverted | wait, con el motivo. before/after = summary()."""
+    j = rules["juicio"]
+    n = after["n"]
+    if n == 0:
+        if waited_min >= j["espera_max_min"]:
+            return "reverted", "sin lecturas para juzgarlo"
+        return "wait", ""
+    p = prob_better(before["ok"], before["n"], after["ok"], n)
+    txt = f"lectura {before['ok']}/{before['n']} -> {after['ok']}/{n} (P mejor {p:.2f})"
+    if n >= 4 and p <= j["corte_p"]:
+        return "reverted", "lee claramente peor: " + txt
+    if problem in EXPLORATION:
+        if n >= j["lecturas"] and p >= j["exploracion_conservar_p"]:
+            return "kept", "lee mejor: " + txt
+        if n >= j["lecturas"] and p <= j["exploracion_revertir_p"]:
+            return "reverted", "lee peor: " + txt
+        if n >= j["exploracion_max"] or waited_min >= j["espera_max_min"]:
+            return "reverted", "inconcluso: " + txt
+        return "wait", ""
+    if n < j["lecturas"]:
+        if waited_min >= j["espera_max_min"]:
+            return "reverted", "pocas lecturas para juzgarlo: " + txt
+        return "wait", ""
+    d0, d1 = before.get("defect", 0), after.get("defect", 0)
+    txt = f"{problem} {d0:.0%} -> {d1:.0%}; " + txt
+    if d1 <= d0 - j["mejora_defecto"] and p >= j["conservar_p"]:
+        return "kept", txt
+    return "reverted", ("no quito el problema: " if d1 > d0 - j["mejora_defecto"] else "quito el problema pero lee peor: ") + txt
+
+
+def oscillating(history, problem):
+    """history: problemas de los ultimos pasos conservados (viejo -> nuevo).
+    True si este paso seria el tercero de un vaiven (quemada, oscura, quemada)."""
+    opp = {"quemada": "oscura", "oscura": "quemada"}.get(problem)
+    return bool(opp) and len(history) >= 2 and history[-1] == opp and history[-2] == problem

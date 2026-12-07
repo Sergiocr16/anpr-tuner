@@ -1,18 +1,15 @@
 #!/usr/bin/env python3
-"""ANPR tuner: optimizacion de imagen de camaras Hikvision ANPR via ISAPI.
+"""ANPR tuner: control continuo de la imagen de camaras Hikvision ANPR via ISAPI.
 
 Comandos principales (ver README.md):
   check            prueba credenciales y conexion (1 GET por camara)
-  discover         descubrimiento solo lectura + respaldo de configuracion
-  verify-writes    prueba cambiar y restaurar cada parametro (puesta en marcha)
-  run              motor continuo (eventos + experimentos en ventanas)
-  report / serve   panel HTML local
-  status           resumen por consola
-  validate         marcar una lectura como correcta/incorrecta (validacion humana)
-  approve/reject   modo supervisado
-  finalize         congela las configuraciones ganadoras (aprobacion humana)
-  escenas          plan | aplicar | revertir el horario de escenas de la camara
-  respaldo         lista | crear | restaurar <id> | borrar <id>: respaldos manuales
+  discover         descubrimiento solo lectura (no guarda fotos)
+  verify-writes    prueba cambiar y restaurar cada parametro
+  run              servicio: lee cada placa, mide y corrige (con --serve, el panel)
+  auto             on | off | estado | bitacora | probar <param> <valor>
+  simular          pasa las reglas sobre las lecturas guardadas (solo lectura)
+  respaldo         lista | crear | restaurar <id> | borrar <id>
+  purgar           borra placas y fotos del modo de pruebas anterior (una vez)
   resume / unlock / rollback
 """
 import argparse
@@ -35,8 +32,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from anpr_tuner import config as C  # noqa: E402
-from anpr_tuner import backups, discovery, isapi, report, scenes  # noqa: E402
-from anpr_tuner.engine import DEFAULT_WINDOW, Agent, session_hours  # noqa: E402
+from anpr_tuner import backups, control, discovery, isapi, report, scenes  # noqa: E402
+from anpr_tuner.engine import Agent, overview  # noqa: E402
 from anpr_tuner.events import AlertStream  # noqa: E402
 from anpr_tuner.store import Store  # noqa: E402
 
@@ -120,7 +117,7 @@ def cmd_discover(a):
         for name, e in summ["probes"].items():
             log(f"   {name:<28} {e['path']:<55} {e['status']}"
                 + (f" caps={e.get('caps_status')}" if "caps_status" in e else ""))
-        log(f"   respaldo completo: {summ.get('full_backup_status')}  snapshot: {summ.get('snapshot_status')}")
+        log(f"   respaldo completo: {summ.get('full_backup_status')}  captura: {summ.get('snapshot_status')}")
         # fusiona candidatos con verified_params preservando verificaciones previas
         vp = os.path.join(s.data_dir, cam.id, "verified_params.json")
         old = json.load(open(vp)) if os.path.exists(vp) else {}
@@ -141,8 +138,11 @@ def cmd_discover(a):
 def cmd_verify_writes(a):
     s, env, cams, store = setup(a)
     for cam in cams:
-        if cam.operating_mode not in ("commissioning", "supervised") and not a.force:
-            log(f"[{cam.id}] modo {cam.operating_mode}: verify-writes requiere commissioning/supervised")
+        if cam.operating_mode != "auto" and not a.force:
+            log(f"[{cam.id}] modo {cam.operating_mode}: verify-writes requiere operating_mode auto")
+            continue
+        if (store.get_state(cam.id, "auto") or {}).get("on") and not a.force:
+            log(f"[{cam.id}] el modo continuo esta encendido: apagarlo antes de verificar")
             continue
         c = client_for(s, env, cam)
         vp = os.path.join(s.data_dir, cam.id, "verified_params.json")
@@ -189,7 +189,7 @@ def cmd_run(a):
                 log(f"[{cam.id}] no se pudo recuperar la verificacion interrumpida: {e}")
         ag = Agent(s, cam, store, c, log)
         if not ag.params and cam.operating_mode != "observation":
-            log(f"[{cam.id}] sin parametros verificados: corre solo en observacion "
+            log(f"[{cam.id}] sin parametros verificados: solo mide "
                 "(ejecutar discover y verify-writes)")
         if not os.path.exists(os.path.join(s.data_dir, cam.id, "verified_params.json")):
             threading.Thread(target=_auto_discover, args=(s, env, cam), daemon=True).start()
@@ -206,22 +206,16 @@ def cmd_run(a):
     removals = queue.Queue()
 
     def remove_camera(cam):
-        """Deja la camara en su configuracion inicial, la saca del motor y de
+        """Deja la camara como estaba antes del servicio, la saca del motor y de
         cameras.yaml, quita sus credenciales y archiva su carpeta de datos."""
         ag = next(x for x in agents if x.cam is cam)
-        if store.active_session(cam.id):
-            raise ValueError("tiene una prueba en curso")
         text = C.remove_camera_text(a.config, cam.id)  # valida antes de tocar nada
         warn = ""
         try:
-            ag.shutdown()
-            ag._drop_paused("cámara eliminada")
-            ag.set_state("experiment", None)
-            _, target = store.stable(cam.id, DEFAULT_WINDOW)
-            if target and ag.params and ag.mode() in ("commissioning", "supervised"):
-                ag.restore(target, "camara-eliminada")
+            if ag.auto_on():
+                ag.turn_off("camara eliminada")
         except Exception as e:
-            warn = f" No se pudo dejar la cámara en su configuración inicial ({e})."
+            warn = f" No se pudo dejar la cámara en su configuración original ({e})."
             log(f"[{cam.id}] al eliminar: {e}")
         ag.stream.stop()
         agents.remove(ag)
@@ -237,7 +231,7 @@ def cmd_run(a):
             os.rename(src, arch)
         store.delete_camera(cam.id)
         log(f"[{cam.id}] camara eliminada desde el panel; datos archivados en {arch or '-'}")
-        return (f"Cámara «{cam.location or cam.id}» eliminada. Sus respaldos y fotos quedaron "
+        return (f"Cámara «{cam.location or cam.id}» eliminada. Sus respaldos quedaron "
                 f"archivados en la Pi ({os.path.relpath(arch, s.data_dir) if arch else 'sin datos'})." + warn)
     wake = threading.Event()
     if a.serve:
@@ -286,14 +280,10 @@ def cmd_run(a):
             done.set()
         wake.wait(15)  # un pedido del panel lo despierta antes
         wake.clear()
-    log("deteniendo: cerrando experimentos activos y restaurando configuracion estable")
+    log("deteniendo: las camaras con modo continuo vuelven a su configuracion original")
     for ag in agents:
         try:
             ag.shutdown()
-            if ag.mode() in ("commissioning", "supervised"):
-                _, target = store.stable(ag.cam.id, DEFAULT_WINDOW)
-                if target:
-                    ag.restore(target, "fin-de-sesion")
         except Exception as e:
             log(f"[{ag.cam.id}] error al cerrar: {e}")
         ag.stream.stop()
@@ -325,27 +315,19 @@ def _auto_discover(s, env, cam):
             time.sleep(120)
 
 
-def cmd_report(a):
-    """Guarda el panel actual como HTML estatico (para compartir o archivar)."""
-    s, env, cams, store = setup(a)
-    meta = [(cam, params_meta(s, cam), {}) for cam in cams]
-    p = os.path.join(s.data_dir, "panel.html")
-    with open(p, "w") as f:
-        f.write(report.render(store, meta, a.dia))
-    os.chmod(p, 0o600)
-    log(f"panel: {p} (las imagenes se ven solo con 'serve')")
-
-
 STATIC = os.path.join(HERE, "anpr_tuner", "static")
 
 
-class PanelHandler(http.server.SimpleHTTPRequestHandler):
-    """Panel con autenticacion basica. Solo sirve: la pagina (generada en cada
-    request), el logo y las imagenes de placas/escenas. Nunca tuner.db, XML de
-    la camara, respaldos ni eventos crudos."""
+class PanelHandler(http.server.BaseHTTPRequestHandler):
+    """Panel con autenticacion basica opcional. Solo sirve la pagina (generada
+    en cada request), el estado de los pedidos y el logo. Nunca tuner.db, XML
+    de la camara, respaldos ni el log."""
     server_version = "anpr-tuner"
     sys_version = ""
-    IMAGES = re.compile(r"^/[\w.-]+/(captures/\d{8}|snapshots)/[\w.-]+\.jpg$")
+
+    def __init__(self, *a, directory=None, **kw):
+        self.directory = directory
+        super().__init__(*a, **kw)
 
     def _authorized(self):
         if not self.server.expected:
@@ -378,11 +360,9 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         if path == "/":
             q = urllib.parse.parse_qs(query)
-            view = (q.get("dia") or ["todo"])[0]
-            view = view if view == "todo" or view.isdigit() else "todo"
             try:
                 sel = (q.get("camara") or [None])[0]
-                return self._send(200, self.server.render(view, sel), "text/html; charset=utf-8")
+                return self._send(200, self.server.render(sel), "text/html; charset=utf-8")
             except Exception as e:
                 log(f"error generando panel: {type(e).__name__}: {e}")
                 return self._send(500, "error generando el panel")
@@ -392,10 +372,10 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
             if cam is None:
                 return self._send(404, "camara desconocida")
             st = self.server.store
-            pending = any(st.get_state(cam.id, k) for k in ("backup_request", "scene_request",
+            pending = any(st.get_state(cam.id, k) for k in ("backup_request", "auto_request",
                                                             "verify_request"))
             results = [r for r in (st.get_state(cam.id, "backup_result"),
-                                   st.get_state(cam.id, "scene_result"),
+                                   st.get_state(cam.id, "auto_result"),
                                    st.get_state(cam.id, "verify_result")) if r]
             last = max(results, key=lambda r: r["at"]) if results else None
             body = {"pending": pending,
@@ -404,10 +384,7 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
         if path == "/static/aditum-logo.png":
             with open(os.path.join(STATIC, "aditum-logo.png"), "rb") as f:
                 return self._send(200, f.read(), "image/png")
-        if ".." in path or not self.IMAGES.match(path):
-            return self._send(404, "no encontrado")
-        self.path = path
-        return super().do_GET()
+        return self._send(404, "no encontrado")
 
     def do_POST(self):
         if not self._authorized():
@@ -423,6 +400,7 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
         if cam is None:
             return self._send(404, "camara desconocida")
         store = self.server.store
+        auto_on = bool((store.get_state(cam.id, "auto") or {}).get("on"))
         if path == "/api/camara/renombrar":
             try:
                 n = int(self.headers.get("Content-Length") or 0)
@@ -445,18 +423,16 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
                 return self._send(409, "Solo disponible con el motor corriendo")
             if len(self.server.cams) < 2:
                 return self._send(409, "Debe quedar al menos una cámara")
-            if store.active_session(cam.id):
-                return self._send(409, "Tiene una prueba en curso: detenerla antes")
             with self.server.add_lock:
                 ok, text = self.server.remove_camera(cam)
             return self._send(200 if ok else 409, text)
         if path == "/api/camara/verificar":
             if store.get_state(cam.id, "verify_request"):
                 return self._send(409, "Ya hay una verificación en curso")
-            if store.active_session(cam.id):
-                return self._send(409, "Hay una prueba en curso: detenerla antes")
-            if cam.operating_mode not in ("commissioning", "supervised"):
-                return self._send(409, f"La cámara está en modo {cam.operating_mode}")
+            if auto_on:
+                return self._send(409, "El modo continuo está encendido: apagarlo antes")
+            if cam.operating_mode != "auto":
+                return self._send(409, "La cámara está en modo observación (cameras.yaml)")
             if not os.path.exists(os.path.join(self.directory, cam.id, "verified_params.json")):
                 return self._send(409, "Todavía no se leyó la cámara: revisar que esté en línea y "
                                        "esperar unos minutos")
@@ -464,51 +440,35 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
             log(f"[{cam.id}] pedido de verificacion de parametros desde el panel")
             self.server.wake.set()
             return self._send(200, "Pedido enviado")
-        if path == "/api/prueba/iniciar":
-            if store.active_session(cam.id):
-                return self._send(409, "Ya hay una prueba en curso")
+        if path == "/api/camara/conectar":
             try:
                 n = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(min(n, 4096)) or b"{}")
             except ValueError:
                 return self._send(400, "Datos invalidos")
-            ok, text = self.server.connect_camera(cam, body)
-            if not ok:
-                return self._send(400, text)
-            hours = session_hours(store, cam)
-            sid = store.start_session(cam.id, hours)
-            if sid is None:
-                return self._send(409, "Ya hay una prueba en curso")
-            log(f"[{cam.id}] prueba iniciada desde el panel ({hours:g} h)")
-            return self._send(200, f"Conectado a {text}. Prueba iniciada.")
-        if path == "/api/prueba/detener":
-            sess = store.end_session(cam.id, "stopped")
-            if not sess:
-                return self._send(409, "no hay prueba en curso")
-            log(f"[{cam.id}] prueba dia {sess['day']} detenida desde el panel")
-            return self._send(200, "ok")
-        if path == "/api/prueba/borrar":
-            sid = (urllib.parse.parse_qs(query).get("id") or [""])[0]
-            if not sid.isdigit():
-                return self._send(404, "Día desconocido")
-            try:
-                sess, crops, n_ev, n_ex = store.delete_session(cam.id, int(sid))
-            except KeyError:
-                return self._send(404, "Día desconocido")
-            except ValueError as e:
-                return self._send(409, str(e))
-            base = os.path.realpath(os.path.join(self.directory, cam.id))
-            for rel in crops:
-                p = os.path.realpath(os.path.join(base, rel))
-                if p.startswith(base + os.sep) and os.path.exists(p):
-                    os.remove(p)
-            log(f"[{cam.id}] dia {sess['day']} borrado desde el panel ({n_ev} vehiculos, {n_ex} experimentos)")
-            return self._send(200, f"Día {sess['day']} borrado: {n_ev} vehículos y {n_ex} experimentos.")
+            ok, text = self.server.connect_camera(cam, body)  # una sola consulta
+            return self._send(200 if ok else 400, f"Conectado a {text}." if ok else text)
+        if path in ("/api/auto/encender", "/api/auto/apagar"):
+            on = path.endswith("encender")
+            if store.get_state(cam.id, "auto_request"):
+                return self._send(409, "Ya hay un pedido en curso")
+            if on == auto_on:
+                return self._send(409, "El modo continuo ya está " + ("encendido" if on else "apagado"))
+            if on and cam.operating_mode != "auto":
+                return self._send(409, "La cámara está en modo observación (cameras.yaml)")
+            if on and store.get_state(cam.id, "backup_request"):
+                return self._send(409, "Hay un respaldo en curso")
+            store.set_state(cam.id, "auto_request", {"action": "on" if on else "off", "at": time.time()})
+            log(f"[{cam.id}] pedido desde el panel: modo continuo {'encender' if on else 'apagar'}")
+            self.server.wake.set()
+            return self._send(200, "Pedido enviado")
         if path == "/api/respaldo/borrar":
             bid = (urllib.parse.parse_qs(query).get("id") or [""])[0]
             pend = store.get_state(cam.id, "backup_request") or {}
             if pend.get("id") == bid:
                 return self._send(409, "Ese respaldo se está restaurando")
+            if auto_on and (store.get_state(cam.id, "auto") or {}).get("backup") == bid:
+                return self._send(409, "Es el respaldo del modo continuo: apagarlo antes")
             try:
                 backups.delete(os.path.join(self.directory, cam.id), bid)
             except scenes.SceneError as e:
@@ -518,8 +478,8 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
         if path in ("/api/respaldo/crear", "/api/respaldo/restaurar"):
             if store.get_state(cam.id, "backup_request"):
                 return self._send(409, "Ya hay un pedido en curso")
-            if store.active_session(cam.id):
-                return self._send(409, "Hay una prueba en curso")
+            if auto_on or store.get_state(cam.id, "auto_request"):
+                return self._send(409, "El modo continuo está encendido: apagarlo antes")
             req = {"action": "create" if path.endswith("crear") else "restore", "at": time.time()}
             if req["action"] == "restore":
                 bid = (urllib.parse.parse_qs(query).get("id") or [""])[0]
@@ -529,16 +489,6 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
                 req["id"] = bid
             store.set_state(cam.id, "backup_request", req)
             log(f"[{cam.id}] pedido de respaldo desde el panel: {req['action']} {req.get('id', '')}")
-            self.server.wake.set()
-            return self._send(200, "Pedido enviado")
-        if path in ("/api/escenas/aplicar", "/api/escenas/revertir"):
-            action = "apply" if path.endswith("aplicar") else "revert"
-            if store.get_state(cam.id, "scene_request"):
-                return self._send(409, "Ya hay un pedido en curso")
-            if action == "apply" and store.active_session(cam.id):
-                return self._send(409, "Hay una prueba en curso")
-            store.set_state(cam.id, "scene_request", {"action": action, "at": time.time()})
-            log(f"[{cam.id}] pedido de horario de escenas desde el panel: {action}")
             self.server.wake.set()
             return self._send(200, "Pedido enviado")
         return self._send(404, "no encontrado")
@@ -578,7 +528,7 @@ class PanelHandler(http.server.SimpleHTTPRequestHandler):
         super().end_headers()
 
     def log_message(self, fmt, *args):
-        pass  # no registrar URLs (contienen placas)
+        pass  # sin registro de accesos
 
 
 def start_panel(s, env, store, cams, bind, port, agents=None):
@@ -600,7 +550,9 @@ def start_panel(s, env, store, cams, bind, port, agents=None):
         except C.ConfigError:
             return {}
 
-    def render(view, sel=None):
+    rules = control.load_rules()
+
+    def render(sel=None):
         e = current_env()
         meta = []
         for c in cams:
@@ -609,7 +561,7 @@ def start_panel(s, env, store, cams, bind, port, agents=None):
                   "host": e.get(f"{c.env_prefix}_HOST"), "user": e.get(f"{c.env_prefix}_USER"),
                   "has_pass": bool(e.get(f"{c.env_prefix}_PASS"))}
             meta.append((c, params_meta(s, c), st))
-        return report.render(store, meta, view, sel)
+        return report.render(store, meta, sel, rules)
     srv.render = render
 
     def connect_camera(cam, body):
@@ -668,66 +620,165 @@ def cmd_serve(a):
     start_panel(s, env, store, cams, a.bind, a.port).serve_forever()
 
 
+def print_overview(store, cam, rules):
+    ov = overview(store, cam.id, rules)
+    auto = ov["auto"]
+    print(f"== {cam.id} ({cam.location}) modo {cam.operating_mode}; continuo "
+          f"{'ENCENDIDO' if auto.get('on') else 'apagado'}; contexto {ov['ctx']}")
+    if ov["suspended"]:
+        print(f"   SUSPENDIDO: {ov['suspended'].get('reason')}")
+    if auto.get("freeze_until", 0) > time.time():
+        print(f"   congelado hasta {datetime.fromtimestamp(auto['freeze_until']):%H:%M}: {auto.get('freeze_reason')}")
+    st = ov["step"]
+    if st:
+        print(f"   paso {st['id']} en evaluacion [{st['ctx']}/{st['problem']}] {st['role']}: {st['old']} -> {st['new']}")
+    d = ov["steps_day"]
+    print(f"   pasos en 24 h: {d['n']} (conservados {d['kept']}, revertidos {d['reverted']})")
+    fmt = lambda x: "sin datos" if not x["n"] else (
+        f"{x['ok']}/{x['n']} = {x['rate']:.0%}, quemada {x['quemada']:.0%}, oscura {x['oscura']:.0%}, "
+        f"brillo {x.get('mean', '-')}, contraste {x.get('contrast', '-')}")
+    for ctx, c in ov["contexts"].items():
+        print(f"   {ctx}: ultimas 20: {fmt(c['last'])}")
+        print(f"   {' ' * len(ctx)}  24 h: {fmt(c['day'])}")
+        print(f"   {' ' * len(ctx)}  con la base (14 d): {fmt(c['base'])}")
+        if c["profile"]:
+            meta = params_meta_cache.get(cam.id, {})
+            vals = ", ".join(f"{meta.get(k, {}).get('role') or k.split(':')[-1]}={v}"
+                             for k, v in sorted(c["profile"].items()) if meta.get(k, {}).get("role"))
+            print(f"   {' ' * len(ctx)}  perfil {c['hash']}{' (= base)' if c['hash'] == c['base_hash'] else ''}: {vals}")
+
+
+params_meta_cache = {}
+
+
 def cmd_status(a):
     s, env, cams, store = setup(a)
+    rules = control.load_rules()
     for cam in cams:
-        st = lambda k: store.get_state(cam.id, k)
-        n = store.one("select count(*) n, sum(plate<>'') r, sum(format_ok) f from events where camera=?", cam.id)
-        print(f"== {cam.id} ({cam.operating_mode})")
-        print(f"   eventos {n['n']}  con texto {n['r'] or 0}  formato valido {n['f'] or 0}")
-        print(f"   suspendido: {st('suspended')}")
-        print(f"   experimento: {st('experiment')}")
-        print(f"   propuesta: {st('proposal')}")
-        print(f"   congelado: {bool(st('frozen'))}")
-        for r in store.q("select id, window, role, old_value, new_value, status from experiments"
-                         " where camera=? order by id desc limit 10", cam.id):
-            print(f"   exp {r['id']}: {r['window']} {r['role']} {r['old_value']}->{r['new_value']} {r['status']}")
+        params_meta_cache[cam.id] = params_meta(s, cam)
+        print_overview(store, cam, rules)
 
 
-def cmd_validate(a):
+def print_steps(store, cam, limit):
+    for r in reversed(store.q("select * from steps where camera=? order by id desc limit ?", cam.id, limit)):
+        b = json.loads(r["before"] or "{}")
+        af = json.loads(r["after"] or "{}")
+        res = {"kept": "CONSERVADO", "reverted": "revertido", "running": "en evaluacion"}.get(r["status"], r["status"])
+        print(f"   {datetime.fromtimestamp(r['ts']):%d/%m %H:%M} #{r['id']} [{r['ctx']}/{r['problem']}/{r['actor']}] "
+              f"{r['role']}: {r['old_value']} -> {r['new_value']}  {res}"
+              f"  antes {b.get('ok')}/{b.get('n')} despues {af.get('ok', '-')}/{af.get('n', '-')}"
+              f"  {r['note'] or ''}")
+
+
+def cmd_auto(a):
+    """on/off/probar los ejecuta el motor en su ciclo (un solo proceso escribe
+    en la camara): aqui se deja el pedido y se espera. estado y bitacora leen."""
     s, env, cams, store = setup(a)
-    v = 1 if a.result == "correct" else 0
-    store.x("update events set validated=?, true_plate=? where id=?", v,
-            (a.plate or "").upper() or None, a.event_id)
-    log(f"evento {a.event_id} validado como {a.result}")
-
-
-def cmd_approve(a, approve=True):
-    s, env, cams, store = setup(a)
+    rules = control.load_rules()
     for cam in cams:
-        p = store.get_state(cam.id, "proposal")
-        if not p:
-            print(f"{cam.id}: sin propuesta pendiente")
+        params_meta_cache[cam.id] = params_meta(s, cam)
+        if a.accion == "estado":
+            print_overview(store, cam, rules)
             continue
-        if approve:
-            p["approved"] = True
-            store.set_state(cam.id, "proposal", p)
+        if a.accion == "bitacora":
+            print(f"== {cam.id}")
+            print_steps(store, cam, a.n)
+            continue
+        if a.accion == "probar":
+            if len(a.args) != 2 or not a.camera:
+                sys.exit("uso: tuner.py --camera <id> auto probar <param o rol> <valor>")
+            req = {"action": "try", "key": a.args[0], "value": a.args[1], "at": time.time()}
         else:
-            store.set_state(cam.id, "proposal", None)
-            store.x("insert into experiments (camera, window, param, new_value, hypothesis, status,"
-                    " started_ts, base_hash, lighting) values (?,?,?,?,?,?,?,?,?)",
-                    cam.id, p["window"], p["key"], p["value"], p["hypothesis"], "rejected",
-                    time.time(), None, None)
-        log(f"[{cam.id}] propuesta {'aprobada' if approve else 'rechazada'}: {p['hypothesis']}")
+            req = {"action": a.accion, "at": time.time()}
+        print(f"{cam.id}: ", end="")
+        wait_request(store, cam, "auto_request", "auto_result", req)
 
 
-def cmd_finalize(a):
+def cmd_simular(a):
+    """Solo lectura: que problemas habrian detectado las reglas actuales en las
+    lecturas guardadas. Sirve para calibrar umbrales antes de dejarlas actuar."""
     s, env, cams, store = setup(a)
+    rules = control.load_rules()
+    since = time.time() - a.dias * 86400
     for cam in cams:
-        frozen = {}
-        for w in cam.windows + [type("W", (), {"name": DEFAULT_WINDOW})]:
-            h, params = store.stable(cam.id, w.name)
-            if params:
-                frozen[w.name] = params
-        print(f"{cam.id}: se congelaran {len(frozen)} configuraciones: {list(frozen)}")
-        if input("Escribir FINALIZAR para pasar a produccion: ").strip() != "FINALIZAR":
-            print("cancelado")
-            continue
-        store.set_state(cam.id, "frozen", frozen)
-        store.set_state(cam.id, "applied_window", None)
-        with open(os.path.join(s.data_dir, cam.id, "production_schedule.json"), "w") as f:
-            json.dump(frozen, f, indent=1)
-        log(f"[{cam.id}] puesta en marcha finalizada; horario congelado")
+        print(f"== {cam.id}")
+        for ctx in control.CONTEXTS:
+            rows = store.readings(cam.id, since=since, ctx=ctx)
+            if not rows:
+                print(f"   {ctx}: sin lecturas")
+                continue
+            sm = control.summary(rows, rules)
+            print(f"   {ctx}: {sm['n']} lecturas, leidas {sm['rate']:.0%}, quemada {sm['quemada']:.0%}, "
+                  f"oscura {sm['oscura']:.0%}, brillo {sm.get('mean')}, contraste {sm.get('contrast')}")
+            hits, start, cfg = {}, 0, None
+            for i, r in enumerate(rows):
+                if r["config_hash"] != cfg or (i and r["ts"] - rows[i - 1]["ts"] > 7200):
+                    cfg, start = r["config_hash"], i  # otra config o un hueco: ventana nueva
+                prob, _ = control.assess(rows[start:i + 1], rules)
+                if prob:
+                    hits[prob] = hits.get(prob, 0) + 1
+                    start = i + 1  # como si se hubiera actuado: la ventana empieza de nuevo
+            print(f"      las reglas habrian actuado: {hits or 'nunca'}")
+
+
+def cmd_purgar(a):
+    """Una sola vez: pasa los numeros de la tabla events (modo de pruebas) a
+    readings y borra todo lo que tenia texto de placa o fotos."""
+    import shutil
+    import sqlite3
+    s, env, cams, store = setup(a)
+    rules = control.load_rules()
+    if not a.si and input("Se borran las placas y fotos guardadas (no se puede deshacer). "
+                          "Escribir PURGAR: ").strip() != "PURGAR":
+        print("cancelado")
+        return
+    n = 0
+    if store.has_table("events"):
+        for r in store.q("select camera, ts, config_hash, plate<>'' rd, format_ok, metrics, diag, ignored"
+                         " from events order by ts"):
+            m = json.loads(r["metrics"] or "{}")
+            store.add_reading(r["camera"], r["ts"], control.context_of(m, rules), r["config_hash"],
+                              r["rd"], r["format_ok"], 0, m, r["diag"], r["ignored"])
+            n += 1
+    for t in ("events", "experiments", "sessions", "best_reads"):
+        store.x(f"drop table if exists {t}")
+    for key in ("experiment", "paused_experiments", "proposal", "frozen", "applied_window", "scene_plan",
+                "scene_backup", "scene_request", "scene_result", "scene_info", "low_traffic"):
+        store.x("delete from state where key=?", key)
+    store.x("delete from stable where window not like 'ctx:%' and window not like 'base:%'"
+            " and window<>'__default__'")
+    try:
+        store.db.execute("pragma wal_checkpoint(truncate)")
+        store.db.execute("vacuum")
+    except sqlite3.Error as e:
+        log(f"vacuum: {e}")
+    files = 0
+    for root in [os.path.join(s.data_dir, c.id) for c in s.cameras] + [
+            os.path.join(s.data_dir, "_eliminadas", d) for d in (
+                os.listdir(os.path.join(s.data_dir, "_eliminadas"))
+                if os.path.isdir(os.path.join(s.data_dir, "_eliminadas")) else [])]:
+        for sub in ("captures", "snapshots", "respaldo_escenas"):
+            d = os.path.join(root, sub)
+            if os.path.isdir(d):
+                files += sum(len(f) for _, _, f in os.walk(d))
+                shutil.rmtree(d)
+        raw = os.path.join(root, "raw_events")
+        if os.path.isdir(raw):
+            for fn in os.listdir(raw):
+                if fn != "partes.log":
+                    os.remove(os.path.join(raw, fn))
+                    files += 1
+        disc = os.path.join(root, "discovery")
+        if os.path.isdir(disc):
+            for dp, _, fns in os.walk(disc):
+                for fn in fns:
+                    if fn.endswith(".jpg"):
+                        os.remove(os.path.join(dp, fn))
+                        files += 1
+    panel = os.path.join(s.data_dir, "panel.html")
+    if os.path.exists(panel):
+        os.remove(panel)
+    log(f"purga: {n} lecturas pasadas a numeros; {files} archivos con placas o fotos borrados")
 
 
 def cmd_resume(a):
@@ -747,33 +798,16 @@ def cmd_unlock(a):
 
 
 def cmd_rollback(a):
+    """Emergencia con el motor DETENIDO: devuelve la camara al respaldo tomado
+    al encender el modo continuo y lo deja apagado."""
     s, env, cams, store = setup(a)
     for cam in cams:
-        c = client_for(s, env, cam)
-        ag = Agent(s, cam, store, c, log)
-        _, target = store.stable(cam.id, DEFAULT_WINDOW)
-        if not target:
-            print(f"{cam.id}: no hay configuracion inicial guardada")
-            continue
-        if store.get_state(cam.id, "scene_backup"):
-            log(f"[{cam.id}] {scenes.revert(ag)}")
-        n = ag.restore(target, "rollback-manual")
-        exp = store.get_state(cam.id, "experiment")
-        if exp:
-            ag._close_paused(exp, "rollback manual")
-        ag._drop_paused("rollback manual")
-        store.set_state(cam.id, "experiment", None)
-        log(f"[{cam.id}] restaurada configuracion inicial ({n} cambios)")
-
-
-def print_plan(plan):
-    for r in plan["ranges"]:
-        what = ("ajustes originales de la escena" if r["kind"] == "orig"
-                else f"afinado (config {r['hash']})")
-        print(f"   {scenes.hhmm(r['begin'])}-{scenes.hhmm(r['end'])}  {r['scene']:<16} "
-              f"{what}; bloques: {', '.join(r['blocks'])}")
-    for n in plan["notes"]:
-        print(f"   nota: {n}")
+        ag = Agent(s, cam, store, client_for(s, env, cam), log)
+        try:
+            ag.read_current()
+            print(f"{cam.id}: {ag.turn_off('rollback manual')}")
+        except (isapi.IsapiError, scenes.SceneError) as e:
+            print(f"{cam.id}: ERROR {e}")
 
 
 def wait_request(store, cam, key_req, key_res, req):
@@ -823,49 +857,6 @@ def cmd_respaldo(a):
         wait_request(store, cam, "backup_request", "backup_result", req)
 
 
-def cmd_escenas(a):
-    """El plan es solo lectura. Aplicar/revertir lo ejecuta el motor en su ciclo
-    (un solo proceso escribe en la camara): aqui se deja el pedido y se espera."""
-    s, env, cams, store = setup(a)
-    for cam in cams:
-        if a.accion == "plan":
-            ag = Agent(s, cam, store, client_for(s, env, cam), log)
-            if not store.get_state(cam.id, "scene_info"):
-                scenes.refresh_info(ag)
-            info = store.get_state(cam.id, "scene_info")
-            print(f"{cam.id}: horario original ({info['mode']}), maximo {info['max_ranges']} franjas:")
-            for b, e, sc in info["orig"]:
-                print(f"   {scenes.hhmm(b)}-{scenes.hhmm(e)}  {sc}")
-            plan = scenes.plan_for(store, cam, ag.params)
-            print(f"propuesto (bloques afinados: {', '.join(plan['tuned_blocks']) or 'ninguno'}):")
-            print_plan(plan)
-            continue
-        action = "apply" if a.accion == "aplicar" else "revert"
-        if action == "apply":
-            plan = scenes.plan_for(store, cam, Agent(s, cam, store, client_for(s, env, cam), log).params)
-            print_plan(plan)
-            if input("Escribir APLICAR para escribir este horario en la camara: ").strip() != "APLICAR":
-                print("cancelado")
-                continue
-        req = {"action": action, "at": time.time()}
-        store.set_state(cam.id, "scene_request", req)
-        print("pedido enviado al motor; esperando...")
-        for _ in range(120):
-            res = store.get_state(cam.id, "scene_result")
-            if res and res.get("req_at") == req["at"]:
-                print(("OK: " if res["ok"] else "ERROR: ") + res["text"])
-                break
-            time.sleep(1)
-        else:
-            cur = store.get_state(cam.id, "scene_request")
-            if cur and cur.get("at") == req["at"] and not cur.get("running"):
-                store.set_state(cam.id, "scene_request", None)
-                print("el motor no respondio (no esta corriendo?): pedido cancelado. "
-                      "Iniciar 'tuner.py run' y repetir.")
-            else:
-                print("el motor sigue trabajando: revisar el log")
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default=os.path.join(HERE, "cameras.yaml"))
@@ -885,22 +876,22 @@ def main():
     p.add_argument("--bind", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8090)
     p.set_defaults(f=cmd_run)
-    p = sp.add_parser("report")
-    p.add_argument("--dia", default="todo", help="'todo' o id de prueba")
-    p.set_defaults(f=cmd_report)
     p = sp.add_parser("serve")
     p.add_argument("--bind", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8090)
     p.set_defaults(f=cmd_serve)
     sp.add_parser("status").set_defaults(f=cmd_status)
-    p = sp.add_parser("validate")
-    p.add_argument("event_id", type=int)
-    p.add_argument("result", choices=["correct", "wrong"])
-    p.add_argument("--plate", help="placa real (si la lectura fue incorrecta)")
-    p.set_defaults(f=cmd_validate)
-    sp.add_parser("approve").set_defaults(f=cmd_approve)
-    sp.add_parser("reject").set_defaults(f=lambda a: cmd_approve(a, approve=False))
-    sp.add_parser("finalize").set_defaults(f=cmd_finalize)
+    p = sp.add_parser("auto")
+    p.add_argument("accion", choices=["on", "off", "estado", "bitacora", "probar"])
+    p.add_argument("args", nargs="*", help="probar: <param o rol> <valor>")
+    p.add_argument("-n", type=int, default=30, help="bitacora: cuantos pasos")
+    p.set_defaults(f=cmd_auto)
+    p = sp.add_parser("simular")
+    p.add_argument("--dias", type=float, default=14)
+    p.set_defaults(f=cmd_simular)
+    p = sp.add_parser("purgar")
+    p.add_argument("--si", action="store_true", help="no pedir confirmacion")
+    p.set_defaults(f=cmd_purgar)
     sp.add_parser("resume").set_defaults(f=cmd_resume)
     sp.add_parser("unlock").set_defaults(f=cmd_unlock)
     sp.add_parser("rollback").set_defaults(f=cmd_rollback)
@@ -908,13 +899,10 @@ def main():
     p.add_argument("accion", choices=["lista", "crear", "restaurar", "borrar"])
     p.add_argument("id", nargs="?")
     p.set_defaults(f=cmd_respaldo)
-    p = sp.add_parser("escenas")
-    p.add_argument("accion", choices=["plan", "aplicar", "revertir"])
-    p.set_defaults(f=cmd_escenas)
     a = ap.parse_args()
     try:
         a.f(a)
-    except C.ConfigError as e:
+    except (C.ConfigError, control.RulesError) as e:
         sys.exit(f"config: {e}")
 
 

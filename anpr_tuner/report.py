@@ -1,29 +1,20 @@
-"""Panel web: avance del afinado por bloque horario y por dia de prueba.
+"""Panel web del control continuo: estado, calidad de lectura y bitacora.
 
 Estilo tomado del panel /admin de aditum-gate (tokens, appbar, tarjetas,
 chips, tablas). Se genera en cada request desde la base; no usa recursos
-externos (el logo se sirve desde anpr_tuner/static).
+externos (el logo se sirve desde anpr_tuner/static). No muestra placas ni
+fotos: el servicio no las guarda.
 """
 import html
 import json
 import time
 from datetime import datetime
 
-from .engine import DEFAULT_WINDOW, low_traffic_on, session_hours
-from .store import WIN_MATCH
+from .engine import overview
 
-BLOCK_NAMES = {
-    "amanecer": "Amanecer", "manana_temprano": "Mañana temprano", "manana": "Mañana",
-    "mediodia": "Mediodía", "tarde": "Tarde", "tarde_baja": "Tarde baja",
-    "atardecer": "Atardecer", "noche": "Noche", "madrugada": "Madrugada",
-}
-BLOCK_LIGHT = {
-    "amanecer": "cambia de infrarrojo a color", "manana_temprano": "sol bajo, sombras largas",
-    "manana": "luz de día", "mediodia": "sol alto, posibles reflejos",
-    "tarde": "luz de día", "tarde_baja": "sol bajo lateral, posible contraluz",
-    "atardecer": "cambia de color a infrarrojo", "noche": "infrarrojo y faros",
-    "madrugada": "infrarrojo, poco tránsito",
-}
+CTX_LABEL = {"dia": "Día", "noche": "Noche (infrarrojo)"}
+PROBLEM_LABEL = {"quemada": "Placa quemada", "oscura": "Placa oscura", "sin_lectura": "Lectura baja",
+                 "manual": "Prueba del agente", "freno": "Freno general"}
 ROLE_LABEL = {
     "zoom": "Zoom", "focus": "Enfoque", "focus_mode": "Modo de enfoque",
     "exposure_time": "Exposición (obturador)", "exposure_mode": "Modo de exposición",
@@ -38,7 +29,10 @@ ROLE_LABEL = {
     "bitrate": "Tasa de bits", "quality": "Calidad de video",
     "scene_schedule": "Horario de escenas", "scene": "Escena",
     "hlc": "HLC (luces fuertes)", "overexpose_suppress": "Supresión de sobreexposición",
-    "dnr_mode": "Modo de reducción de ruido",
+    "dnr_mode": "Modo de reducción de ruido", "ir_brightness_low": "Luz IR (haz bajo)",
+    "dehaze": "Antiniebla", "dehaze_level": "Nivel antiniebla", "auto_iris_level": "Nivel de iris automático",
+    "iris_mode": "Modo de iris", "saturation": "Saturación", "gray_scale": "Escala de grises",
+    "day_night_delay": "Demora día/noche", "perfil": "Perfil completo",
 }
 TRASH = ('<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>')
 SCHEDULE_LABEL = {"disable": "desactivado", "month": "activo (por mes)"}
@@ -249,18 +243,18 @@ async function addCamera(ev){
   btn.disabled = false;
   return false;
 }
-async function startTest(ev, cam){
+async function connectCamera(ev, cam){
   ev.preventDefault();
   const f = ev.target, msg = f.querySelector('.msg'), btn = f.querySelector('button');
   const body = {host: f.host.value.trim(), user: f.user.value.trim(), password: f.password.value};
-  btn.disabled = true; msg.className = 'msg'; msg.textContent = 'Probando la conexion con la camara...';
+  btn.disabled = true; msg.className = 'msg'; msg.textContent = 'Probando la conexión con la cámara...';
   try {
-    const r = await fetch('/api/prueba/iniciar?camara=' + encodeURIComponent(cam), {method:'POST',
+    const r = await fetch('/api/camara/conectar?camara=' + encodeURIComponent(cam), {method:'POST',
       headers:{'X-Requested-With':'anpr-tuner','Content-Type':'application/json'}, body: JSON.stringify(body)});
     const t = await r.text();
     if (r.ok) { msg.className = 'msg ok'; msg.textContent = t; setTimeout(() => location.reload(), 1500); return false; }
     msg.className = 'msg bad'; msg.textContent = t;
-  } catch (e) { msg.className = 'msg bad'; msg.textContent = 'Sin conexion con el panel'; }
+  } catch (e) { msg.className = 'msg bad'; msg.textContent = 'Sin conexión con el panel'; }
   btn.disabled = false;
   return false;
 }
@@ -289,7 +283,7 @@ function modal(o){
 }
 async function act(url, ask, okLabel){
   const cam = new URL(url, location.href).searchParams.get('camara');
-  const danger = /restaur|detener|volver|borrar|eliminar/i.test(url + ' ' + (ask || ''));
+  const danger = /restaur|apagar|volver|borrar|eliminar/i.test(url + ' ' + (ask || ''));
   if (ask && !(await modal({title: 'Confirmar', text: ask, ok: okLabel || 'Sí, continuar',
                             cancel: 'Cancelar', danger}))) return;
   let r, t;
@@ -303,9 +297,7 @@ async function act(url, ask, okLabel){
   if (!r.ok) { await modal({title: 'No se pudo', text: t, kind: 'bad'}); location.reload(); return; }
   if (t !== 'Pedido enviado') {
     if (t && t !== 'ok') await modal({title: 'Listo', text: t, kind: 'ok'});
-    if (url.includes('/api/prueba/borrar'))  // la vista del dia borrado ya no existe
-      location.search = '?camara=' + encodeURIComponent(cam) + '&dia=todo';
-    else location.reload();
+    location.reload();
     return;
   }
   modal({title: 'Trabajando…', busy: true,
@@ -351,290 +343,78 @@ def fmt_ts(ts, with_date=True):
     return d.strftime("%d/%m %H:%M") if with_date else d.strftime("%H:%M")
 
 
-# ------------------------------------------------------------------ datos
-def _scope(view):
-    """Filtro SQL de sesion: 'todo' = todas las pruebas."""
-    if view == "todo":
-        return " and session_id is not null", []
-    return " and session_id=?", [view]
-
-
-def _stats(store, cam, h, block, view):
-    sq, sa = _scope(view)
-    r = store.one("select count(*) n, sum(format_ok) f, avg(json_extract(metrics,'$.plate_w')) pw"
-                  " from events where camera=? and config_hash=? and window=? and ignored is null" + sq,
-                  cam.id, h, block, *sa)
-    n = r["n"] or 0
-    return {"n": n, "rate": (r["f"] or 0) / n if n else None, "pw": r["pw"]}
-
-
-def _examples(store, cam, h, block, view, exp_id=None):
-    """Mejor, tipica y peor placa de una configuracion en un bloque."""
-    from . import quality
-    sq, sa = _scope(view)
-    extra, ea = ("", []) if exp_id is None else (" and experiment_id=?", [exp_id])
-    rows = store.q("select crop_path, plate, confidence, format_ok, quality from events"
-                   " where camera=? and config_hash=? and window=? and crop_path is not null"
-                   " and ignored is null" + sq + extra, cam.id, h, block, *sa, *ea)
-    return [{"label": lab, "crop": r["crop_path"], "plate": r["plate"],
-             "conf": r["confidence"], "ok": r["format_ok"]}
-            for lab, r in quality.pick_examples([dict(r) for r in rows])]
-
-
-def block_data(store, cam, block, view, params_meta):
-    sq, sa = _scope(view)
-    exps = [dict(r) for r in store.q(
-        "select * from experiments where camera=? and " + WIN_MATCH + " and status<>'rejected'" + sq +
-        " order by id", cam.id, block, block, *sa)]
-    n_events = store.one("select count(*) c from events where camera=? and window=?"
-                         " and ignored is null" + sq, cam.id, block, *sa)["c"]
-    n_ignored = store.one("select count(*) c from events where camera=? and window=?"
-                          " and ignored is not null" + sq, cam.id, block, *sa)["c"]
-    if view == "todo":
-        init_hash = store.stable(cam.id, DEFAULT_WINDOW)[0]
-    elif exps:
-        init_hash = exps[0]["base_hash"]
-    else:
-        r = store.one("select config_hash from events where camera=? and window=?" + sq +
-                      " order by ts limit 1", cam.id, block, *sa)
-        init_hash = r["config_hash"] if r else None
-    init = _stats(store, cam, init_hash, block, view) if init_hash else {"n": 0, "rate": None, "pw": None}
-    ex = _examples(store, cam, init_hash, block, view) if init_hash else []
-    steps = [{"kind": "init", "label": "Inicial", "change": "Configuración de partida",
-              "rate": init["rate"], "delta": None, "pw": init["pw"], "n": init["n"],
-              "examples": ex}]
-    prev_rate = init["rate"]
-    best_hash, best = init_hash, init
-    dropped = []
-    for e in exps:
-        res = json.loads(e["result"] or "{}")
-        label = ROLE_LABEL.get(e["role"], e["role"] or e["param"])
-        change = f"{label} {e['old_value']} → {e['new_value']}"
-        if e["status"] in ("kept", "running"):
-            st = _stats(store, cam, e["new_hash"], block, view)
-            ex = _examples(store, cam, e["new_hash"], block, view, e["id"])
-            rate = st["rate"]
-            steps.append({"kind": "kept" if e["status"] == "kept" else "run",
-                          "label": ("Mejora " + str(sum(1 for s in steps if s["kind"] == "kept") + 1))
-                          if e["status"] == "kept" else "En prueba",
-                          "change": change, "rate": rate,
-                          "delta": None if rate is None or prev_rate is None else rate - prev_rate,
-                          "pw": st["pw"], "n": st["n"], "examples": ex,
-                          "target": min_samples(store, cam)})
-            if e["status"] == "kept":
-                prev_rate, best_hash, best = rate, e["new_hash"], st
-        else:
-            dropped.append({"change": change, "status": e["status"],
-                            "reason": res.get("reason") or "", "delta": res.get("delta")})
-    init_cfg = store.config(init_hash) or {} if init_hash else {}
-    best_cfg = store.config(best_hash) or {} if best_hash else {}
-    rows = []
-    for k in sorted(set(init_cfg) | set(best_cfg)):
-        role = (params_meta.get(k) or {}).get("role")
-        if not role:
-            continue
-        rows.append({"label": ROLE_LABEL.get(role, role), "a": _cfg_val(init_cfg.get(k), role),
-                     "b": _cfg_val(best_cfg.get(k), role)})
-    rows.sort(key=lambda r: (r["a"] == r["b"], r["label"]))
-    return {"n_events": n_events, "n_ignored": n_ignored, "init": init, "best": best, "steps": steps,
-            "dropped": dropped, "cfg": rows, "changed": sum(r["a"] != r["b"] for r in rows)}
-
-
-# ------------------------------------------------------------------ HTML
-def _img(cam, rel, plate):
-    if not rel:
-        return "<span>sin imagen</span>"
-    return f"<img src='/{esc(cam.id)}/{esc(rel)}' alt='Placa {esc(plate)}' loading=lazy>"
-
-
-def min_samples(store, cam):
-    return cam.low_traffic_min_samples if low_traffic_on(store, cam) else cam.minimum_vehicle_samples
-
-
 def jsq(v):
-    """Texto para una cadena JS '...' dentro de un atributo HTML."""
+    """Texto dentro de una cadena JS entre comillas simples en un atributo HTML."""
     return esc(str(v).replace("\\", "\\\\").replace("'", "\\'"))
 
 
-def _dur(hours):
-    return f"{hours / 24:g} días" if hours >= 48 else f"{hours:g} h"
+def _quality(x):
+    if not x or not x["n"]:
+        return "<span class=t-sub>sin lecturas</span>"
+    return (f"<b>{pct(x['rate'])}</b> <span class=t-sub>({x['ok']} de {x['n']})"
+            f" · quemadas {pct(x['quemada'])} · oscuras {pct(x['oscura'])}</span>")
 
 
-def _delta(d):
-    if d is None:
-        return ""
-    cls = "ok" if d > 0 else ("bad" if d < 0 else "")
-    return f"<span class='d {cls}'>{d * 100:+.0f} pts</span>"
+def _profile_rows(prof, base, params_meta):
+    rows = []
+    for k in sorted(prof or {}, key=lambda k: ROLE_LABEL.get(params_meta.get(k, {}).get("role"), "~" + k)):
+        role = params_meta.get(k, {}).get("role")
+        if not role or role == "scene_schedule":
+            continue
+        v, b = prof[k], (base or {}).get(k)
+        cls = "chg" if base is not None and v != b else "same"
+        was = f" <span class=t-sub>(base: {esc(b)})</span>" if cls == "chg" else ""
+        rows.append(f"<tr><td>{esc(ROLE_LABEL.get(role, role))}</td>"
+                    f"<td class='mono {cls}'>{esc(v)}{was}</td></tr>")
+    return "".join(rows)
 
 
-def block_html(cam, w, data):
-    name = BLOCK_NAMES.get(w.name, w.name.replace("_", " ").capitalize())
-    light = BLOCK_LIGHT.get(w.name, "")
-    h = [f"<section class=card id='b-{esc(w.name)}'>"]
-    ini, best = data["init"], data["best"]
-    if data["n_events"] == 0:
-        badge = "<span class=chip>Sin vehículos todavía</span>"
-    elif any(s["kind"] == "run" for s in data["steps"]):
-        badge = "<span class='chip warn'>Probando un cambio</span>"
-    elif ini["rate"] is not None and best["rate"] is not None and best["rate"] > ini["rate"]:
-        badge = f"<span class='chip ok'>Mejoró {(best['rate'] - ini['rate']) * 100:+.0f} pts</span>"
-    else:
-        badge = "<span class='chip pri'>Midiendo</span>"
-    h.append(f"<div class=row><div><h2>{esc(name)}</h2><p class=sub>{w.start:%H:%M}–{w.end:%H:%M} · {esc(light)}</p></div>"
-             f"<span class=spacer></span>{badge}</div>")
-    if data["n_events"] == 0:
-        h.append("<p class=empty>Todavía no pasó ningún vehículo en este bloque durante la prueba seleccionada.</p></section>")
+def steps_html(store, cam, params_meta, limit=40):
+    rows = store.q("select * from steps where camera=? order by id desc limit ?", cam.id, limit)
+    h = ["<section class=card><h2>Bitácora de cambios</h2><p class=sub>Cada cambio que hizo el servicio, "
+         "por qué lo hizo y si lo conservó o lo deshizo.</p>"]
+    if not rows:
+        h.append("<p class=empty>Todavía no hubo cambios.</p></section>")
         return "".join(h)
-    rate_cls = "ok" if (best["rate"] or 0) > (ini["rate"] or 0) else ""
-    px_cls = "ok" if (best["pw"] or 0) > (ini["pw"] or 0) + 5 else ""
-    h.append("<div class=kpis>")
-    h.append(f"<div class=kpi><div class=t-label>Placas leídas</div><div class=t-big>{pct(ini['rate'])} <span class=arrow>→</span> "
-             f"<span class={rate_cls}>{pct(best['rate'])}</span></div><div class=t-sub>Con texto de placa válido · inicial vs mejor</div></div>")
-    pw = lambda v: "—" if not v else f"{v:.0f} px"
-    h.append(f"<div class=kpi><div class=t-label>Tamaño de la placa</div><div class=t-big>{pw(ini['pw'])} <span class=arrow>→</span> "
-             f"<span class={px_cls}>{pw(best['pw'])}</span></div><div class=t-sub>Ancho del recorte · referencia ≥ 130 px</div></div>")
-    h.append(f"<div class=kpi><div class=t-label>Evidencia</div><div class=t-big>{data['n_events']}</div>"
-             f"<div class=t-sub>vehículos en este bloque · {data['changed']} parámetros cambiados"
-             + (f" · {data['n_ignored']} de otro carril no cuentan" if data.get("n_ignored") else "")
-             + "</div></div></div>")
-    h.append("<h3>Cómo se ve la placa en cada mejora</h3><div class=steps>")
-    for s in data["steps"]:
-        cls = {"kept": "step kept", "run": "step run"}.get(s["kind"], "step")
-        sub = (f"{s['n']} de {s['target']} vehículos" if s["kind"] == "run"
-               else f"Placa {pw(s['pw'])} · {s['n']} veh.")
-        shots = []
-        for x in s.get("examples") or []:
-            conf = "" if x["conf"] is None else f" · {x['conf']}%"
-            cls_ok = "ok" if x["ok"] else "bad"
-            shots.append(f"<figure>{_img(cam, x['crop'], x['plate'])}<figcaption><b>{esc(x['label'])}</b>"
-                         f" · <span class={cls_ok}>{esc(x['plate'] or 'sin texto')}</span>{conf}"
-                         f"</figcaption></figure>")
-        shots = "".join(shots)
-        h.append(f"<div class='{cls}'><div class=shots>{shots or '<span>sin imagen</span>'}</div><div class=b>"
-                 f"<div class=k>{esc(s['label'])}</div><div class=c>{esc(s['change'])}</div>"
-                 f"<div class=r><b>{pct(s['rate'])}</b>{_delta(s['delta'])}</div>"
-                 f"<div class=t-sub>{esc(sub)}</div></div></div>")
-    h.append("</div><div class=cols>")
-    h.append("<div style='flex:3 1 440px'><h3>Inicial vs. mejor encontrada</h3>")
-    changed = [r for r in data["cfg"] if r["a"] != r["b"]]
-    if changed:
-        h.append("<div class=tbl-wrap><table class=tbl><tr><th>Parámetro</th><th>Inicial</th><th>Mejor</th></tr>")
-        for r in changed:
-            h.append(f"<tr><td>{esc(r['label'])}</td><td class='mono same'>{esc(r['a'])}</td>"
-                     f"<td class='mono chg'>{esc(r['b'])}</td></tr>")
-        h.append("</table></div>")
-        rest = len(data["cfg"]) - len(changed)
-        if rest:
-            h.append(f"<p class=t-sub>Los otros {rest} parámetros siguen igual que al inicio.</p>")
-    elif data["cfg"]:
-        h.append("<p class=empty>Todavía igual que al inicio: ningún cambio mejoró la lectura.</p>")
-    else:
-        h.append("<p class=empty>Sin parámetros verificados todavía.</p>")
-    h.append("</div><div style='flex:2 1 300px'><h3>Probado y descartado</h3>")
-    if data["dropped"]:
-        h.append("<ul class=list>")
-        for d in data["dropped"]:
-            what = {"reverted": "revertido", "inconclusive": "inconcluso", "error": "error"}.get(d["status"], d["status"])
-            dl = "" if d["delta"] is None else f"{d['delta'] * 100:+.0f} pts · "
-            cls = "bad" if d["status"] == "reverted" else "warn"
-            h.append(f"<li><span>{esc(d['change'])}</span><span class={cls} title='{esc(d['reason'])}'>{dl}{what}</span></li>")
-        h.append("</ul>")
-    else:
-        h.append("<p class=empty>Nada descartado.</p>")
-    h.append("</div></div></section>")
+    h.append("<div class=tbl-wrap><table class=tbl><tr><th>Cuándo</th><th>Contexto</th><th>Motivo</th>"
+             "<th>Cambio</th><th>Lectura antes → después</th><th>Resultado</th></tr>")
+    for r in rows:
+        b = json.loads(r["before"] or "{}")
+        a = json.loads(r["after"] or "{}")
+        res = {"kept": "<span class='chip ok'>Conservado</span>",
+               "reverted": "<span class=chip>Revertido</span>",
+               "running": "<span class='chip warn'>En evaluación</span>"}.get(r["status"], esc(r["status"]))
+        who = " <span class=t-sub>(agente)</span>" if r["actor"] == "agente" else ""
+        rate = lambda x: f"{x.get('ok')}/{x.get('n')}" if x.get("n") else "—"
+        h.append(f"<tr><td class=mono>{fmt_ts(r['ts'])}</td><td>{esc(CTX_LABEL.get(r['ctx'], r['ctx']))}</td>"
+                 f"<td>{esc(PROBLEM_LABEL.get(r['problem'], r['problem']))}{who}</td>"
+                 f"<td>{esc(ROLE_LABEL.get(r['role'], r['role']))}: <span class=mono>{esc(r['old_value'])} → "
+                 f"{esc(r['new_value'])}</span></td><td class=mono>{rate(b)} → {rate(a)}</td>"
+                 f"<td>{res}<br><small class=t-sub>{esc(r['note'] or '')}</small></td></tr>")
+    h.append("</table></div></section>")
     return "".join(h)
 
 
-def summary_html(blocks, min_n=30):
-    """Resumen de mejora: tasa de placas leidas inicial vs mejor por bloque
-    (dumbbell: aro = inicial, punto = mejor) y total ponderado por vehiculos.
-    Con menos de min_n vehiculos el dato se marca como "pocos datos"."""
-    head = ("<section class=card><h2>Resumen de mejora</h2>"
-            "<p class=sub>Placas leídas con formato válido: configuración inicial contra la mejor "
-            "encontrada en cada bloque.</p>")
-    if not any(d["n_events"] and d["init"]["rate"] is not None for _, d in blocks):
-        return (head + "<div class=db-none><b>Todavía no hay vehículos medidos.</b>"
-                "<span>El resumen se llena a medida que avanza la prueba: cada bloque necesita "
-                f"al menos {min_n} vehículos para un resultado confiable.</span></div></section>")
-    rows, ti, tb, ni, nb, total = [], 0.0, 0.0, 0, 0, 0
-    for w, d in blocks:
-        ini, best = d["init"], d["best"]
-        name = BLOCK_NAMES.get(w.name, w.name.replace("_", " ").capitalize())
-        if not d["n_events"] or ini["rate"] is None:
-            rows.append(f"<div class='db-row db-off'><div class=db-name>{esc(name)}</div>"
-                        f"<div class=db-wait>Sin vehículos todavía</div></div>")
-            continue
-        a, b = ini["rate"], best["rate"] if best["rate"] is not None else ini["rate"]
-        n = d["n_events"]
-        total += n
-        ti += a * ini["n"]; ni += ini["n"]
-        tb += b * (best["n"] or ini["n"]); nb += best["n"] or ini["n"]
-        lo, hi = min(a, b) * 100, max(a, b) * 100
-        delta = (b - a) * 100
-        dcls = "ok" if delta > 0.5 else ("bad" if delta < -0.5 else "same")
-        few = n < min_n
-        tip = (f"{name}: inicial {a * 100:.0f}% ({ini['n']} veh.) → mejor {b * 100:.0f}% "
-               f"({best['n']} veh.)" + (" · pocos datos" if few else ""))
-        rows.append(
-            f"<div class='db-row{' db-few' if few else ''}' title='{esc(tip)}'><div class=db-name>{esc(name)}"
-            f"<small>{n} veh.{' · pocos datos' if few else ''}</small></div>"
-            f"<div class=db-track><span class=db-line style='left:{lo:.1f}%;width:{hi - lo:.1f}%'></span>"
-            f"<span class='db-dot ini' style='left:{a * 100:.1f}%'></span>"
-            f"<span class='db-dot best' style='left:{b * 100:.1f}%'></span></div>"
-            f"<div class=db-val>{a * 100:.0f}% → <b>{b * 100:.0f}%</b> "
-            f"<span class={dcls}>{delta:+.0f} pts</span></div></div>")
-    ta, tbb = ti / ni * 100, tb / nb * 100
-    dd = tbb - ta
-    few_total = total < min_n
-    hero = (f"<div class=hero><div><div class=t-label>Placas leídas, todo el día</div>"
-            f"<div class=hero-num>{ta:.0f}% <span class=arrow>→</span> <b>{tbb:.0f}%</b>"
-            + (" <span class='chip warn'>Pocos datos</span>" if few_total else "") + "</div>"
-            f"<div class=t-sub>{total} vehículos, ponderado por bloque · "
-            f"<span class={'ok' if dd > 0.5 else ('bad' if dd < -0.5 else 'same')}>{dd:+.0f} puntos</span>"
-            + (f" · se vuelve confiable con {min_n} o más por bloque" if few_total else "")
-            + "</div></div></div>")
-    return (head + hero +
-            "<div class=db-legend><span><i class='db-dot ini'></i>Inicial</span>"
-            "<span><i class='db-dot best'></i>Mejor encontrada</span></div>"
-            "<div class=db-axis><span></span><div><span>0%</span><span>50%</span><span>100%</span></div><span></span></div>"
-            "<div class=db>" + "".join(rows) + "</div></section>")
-
-
-def camera_html(store, cam, params_meta, status, view):
-    sess = store.active_session(cam.id)
-    sessions = store.sessions(cam.id)
-    if view != "todo" and not any(str(x["id"]) == str(view) for x in sessions):
-        view = "todo"  # el dia elegido es de otra camara
-    h = []
-    # estado
-    chips = []
-    if status.get("connected"):
-        chips.append("<span class='chip ok'>Cámara en línea</span>")
-    else:
-        chips.append("<span class='chip bad'>Cámara sin conexión</span>")
-    last = store.get_state(cam.id, "last_event_ts")
-    chips.append(f"<span class=chip>Último vehículo: {fmt_ts(last)}</span>")
-    if store.get_state(cam.id, "suspended"):
-        chips.append("<span class='chip bad'>Afinado suspendido</span>")
-    lt = low_traffic_on(store, cam)
-    if lt:
-        pd = (store.get_state(cam.id, "low_traffic") or {}).get("per_day")
-        chips.append("<span class=chip title='Afina por grupo de luz y confirma lecturas con las placas "
-                     "que se repiten'>Bajo tránsito" + (f" · ~{pd:.0f} carros/día" if pd is not None else "")
-                     + "</span>")
+def camera_html(store, cam, params_meta, status, rules):
+    ov = overview(store, cam.id, rules)
+    auto, on = ov["auto"], bool(ov["auto"].get("on"))
+    pending = store.get_state(cam.id, "auto_request")
+    res = store.get_state(cam.id, "auto_result")
     verified = sum(1 for p in params_meta.values() if p.get("write_verified"))
     cid = esc(cam.id)
     name = esc(cam.location or cam.id)
-    tools = (f"<button type=button class=link onclick=\"toggleRename('{cid}')\">Cambiar nombre</button>")
+    h = []
+    chips = [("<span class='chip ok'>Cámara en línea</span>" if status.get("connected")
+              else "<span class='chip bad'>Cámara sin conexión</span>"),
+             f"<span class=chip>Último vehículo: {fmt_ts(store.get_state(cam.id, 'last_event_ts'))}</span>"]
+    if ov["suspended"]:
+        chips.append(f"<span class='chip bad' title='{esc(ov['suspended'].get('reason'))}'>Servicio suspendido</span>")
+    tools = f"<button type=button class=link onclick=\"toggleRename('{cid}')\">Cambiar nombre</button>"
     if status.get("n_cams", 1) > 1:
-        if sess:
-            tools += (" <button type=button class='link del' disabled title='Detén la prueba para "
-                      "eliminarla'>Eliminar cámara</button>")
-        else:
-            tools += (f" <button type=button class='link del' data-act onclick=\"act('/api/camara/eliminar?"
-                      f"camara={cid}','¿Eliminar la cámara «{jsq(cam.location or cam.id)}» del afinado? Antes se deja en su "
-                      f"configuración inicial. Se borran sus pruebas del panel; sus respaldos y fotos quedan "
-                      f"archivados en la Pi.','Sí, eliminar')\">Eliminar cámara</button>")
+        tools += (f" <button type=button class='link del' data-act onclick=\"act('/api/camara/eliminar?"
+                  f"camara={cid}','¿Eliminar la cámara «{jsq(cam.location or cam.id)}»? Antes se deja como estaba "
+                  f"al encender el modo continuo. Sus respaldos quedan archivados en la Pi.',"
+                  f"'Sí, eliminar')\">Eliminar cámara</button>")
     h.append(f"<div class=card><div class=row><div><h1>Afinado de imagen ANPR</h1>"
              f"<p class=sub><span id='nm-{cid}'>{name}</span> <span class=tools>{tools}</span></p>"
              f"<form class=rename id='rn-{cid}' hidden onsubmit=\"return renameCamera(event,'{cid}')\">"
@@ -642,85 +422,92 @@ def camera_html(store, cam, params_meta, status, view):
              f"<button type=submit>Guardar</button><button type=button class=ghost "
              f"onclick=\"toggleRename('{cid}')\">Cancelar</button><span class=msg role=status></span></form>"
              f"</div><span class=spacer></span>{''.join(chips)}</div>")
-    # prueba
-    if sess:
-        el = time.time() - sess["started_ts"]
-        tot = sess["ends_ts"] - sess["started_ts"]
-        prog = max(0, min(100, el / tot * 100))
-        win = cam.window_at(datetime.now())
-        bname = BLOCK_NAMES.get(win.name, win.name) if win else "—"
-        h.append(f"<div style='margin-top:18px' class=row><div style='flex:1 1 360px'>"
-                 f"<div class=t-label>Prueba en curso</div><div style='font-size:18px;font-weight:700;color:var(--ink)'>"
-                 f"Día {sess['day']} · bloque actual: {esc(bname)}</div>"
-                 f"<div class=bar><div style='width:{prog:.1f}%'></div></div>"
-                 f"<div class=t-sub>Inició {fmt_ts(sess['started_ts'])} · termina {fmt_ts(sess['ends_ts'])}</div>"
-                 + (f"<div class=t-sub>Bajo tránsito: los bloques se afinan juntos por luz "
-                    f"({esc(', '.join(cam.light_groups) or 'sin grupos')}). Cada cambio se decide con al menos "
-                    f"{cam.low_traffic_min_samples} carros por lado: se pausa fuera de su grupo y sigue al volver. "
-                    f"Si el día termina sin decidirlo, sigue en la prueba del día siguiente.</div>" if lt else "") + "</div>"
-                 f"<button class=danger data-act onclick=\"act('/api/prueba/detener?camara={esc(cam.id)}',"
-                 f"'¿Detener la prueba? La cámara vuelve a su configuración inicial.')\">Detener prueba</button></div>")
+    # interruptor
+    if pending:
+        btn = "<span class='chip warn'>Pedido en curso…</span>"
+    elif on:
+        btn = (f"<button class=danger data-act onclick=\"act('/api/auto/apagar?camara={cid}',"
+               f"'¿Apagar el modo continuo? La cámara vuelve a como estaba antes de encenderlo.',"
+               f"'Sí, apagar')\">Apagar modo continuo</button>")
+    elif cam.operating_mode != "auto":
+        btn = "<button disabled title='La cámara está en modo observación en cameras.yaml'>Encender modo continuo</button>"
+    elif verified == 0:
+        btn = "<button disabled title='Primero hay que verificar los parámetros'>Encender modo continuo</button>"
     else:
-        cid = esc(cam.id)
-        hours = session_hours(store, cam)
-        pw_hint = "dejar vacío para usar la guardada" if status.get("has_pass") else ""
-        h.append(f"<form class=start onsubmit=\"return startTest(event,'{cid}')\" autocomplete=off>"
-                 f"<div class=t-label>Sin prueba en curso</div>"
-                 f"<p class=t-sub style='font-size:13.5px;margin:2px 0 14px'>Una prueba dura {_dur(hours)} y pasa "
-                 f"por todos los bloques del día; " + ("los bloques con la misma luz buscan juntos su mejor "
-                 "configuración (bajo tránsito)" if lt else "cada bloque busca su mejor configuración") +
-                 f". Al terminar, la cámara "
-                 f"vuelve a su configuración inicial. Antes de empezar se prueba la conexión con estos datos.</p>"
-                 f"<div class=fields>"
-                 f"<div><label for='ip-{cid}'>IP de la cámara</label><input id='ip-{cid}' name=host required "
-                 f"value='{esc(status.get('host') or '')}' placeholder='192.168.1.64' inputmode=decimal></div>"
-                 f"<div><label for='us-{cid}'>Usuario</label><input id='us-{cid}' name=user required "
-                 f"value='{esc(status.get('user') or '')}'></div>"
-                 f"<div><label for='pw-{cid}'>Contraseña</label><input id='pw-{cid}' name=password type=password "
-                 f"placeholder='{pw_hint}' {'' if status.get('has_pass') else 'required'}></div>"
-                 f"<button type=submit data-act>Iniciar prueba de {_dur(hours)}</button></div>"
-                 f"<p class=msg role=status></p></form>")
+        btn = (f"<button data-act onclick=\"act('/api/auto/encender?camara={cid}',"
+               f"'¿Encender el modo continuo? Primero se respalda la cámara completa (pasa unos segundos por "
+               f"cada escena). Después el servicio pone la escena base y corrige la imagen solo.',"
+               f"'Encender')\">Encender modo continuo</button>")
+    ctx = ov["ctx"]
+    if on:
+        state = f"Encendido desde {fmt_ts(auto.get('since'))} · contexto actual: {esc(CTX_LABEL.get(ctx, ctx or 'midiendo…'))}"
+        if auto.get("freeze_until", 0) > time.time():
+            state += (f"<br><span class='chip warn'>Congelado hasta {fmt_ts(auto['freeze_until'], False)}: "
+                      f"{esc(auto.get('freeze_reason'))}</span>")
+        st = ov["step"]
+        if st:
+            state += (f"<br><span class='chip warn'>Evaluando un cambio: {esc(ROLE_LABEL.get(st['role'], st['role']))} "
+                      f"{esc(st['old'])} → {esc(st['new'])}</span>")
+    else:
+        state = ("Apagado: el servicio solo mide. Al encenderlo, de día usa la escena "
+                 f"<b>{esc(rules['base']['dia'])}</b> y de noche <b>{esc(rules['base']['noche'])}</b>, y desde ahí "
+                 "corrige exposición, luz IR y escena según cómo se ve cada placa.")
+    d = ov["steps_day"]
+    h.append(f"<div style='margin-top:18px' class=row><div style='flex:1 1 360px'>"
+             f"<div class=t-label>Modo continuo</div><div class=t-sub style='font-size:13.5px'>{state}</div>"
+             f"<div class=t-sub>Cambios en 24 h: {d['n']} (conservados {d['kept']}, revertidos {d['reverted']})</div>"
+             f"</div>{btn}</div>")
+    if res and time.time() - res["at"] < 86400:
+        h.append(f"<p class='msg {'ok' if res['ok'] else 'bad'}'>{fmt_ts(res['at'])}: {esc(res['text'])}</p>")
     if verified == 0:
         vres = store.get_state(cam.id, "verify_result")
         if store.get_state(cam.id, "verify_request"):
             h.append("<div class=note>Verificando parámetros en la cámara…</div>")
         elif params_meta:
             fail = (f"<br><b>Último intento:</b> {esc(vres['text'])}" if vres and not vres.get("ok") else "")
-            h.append(f"<div class=note>La cámara todavía no tiene parámetros verificados: una prueba solo "
-                     f"medirá, sin cambiar la configuración. La verificación cambia cada parámetro a un valor "
-                     f"vecino, lo relee y lo devuelve a como estaba (unos minutos).{fail}"
+            h.append(f"<div class=note>La cámara todavía no tiene parámetros verificados: el servicio solo "
+                     f"mide. La verificación cambia cada parámetro a un valor vecino, lo relee y lo devuelve "
+                     f"a como estaba (unos minutos).{fail}"
                      f"<div style='margin-top:10px'><button type=button data-act onclick=\"act("
-                     f"'/api/camara/verificar?camara={esc(cam.id)}','¿Verificar los parámetros de "
+                     f"'/api/camara/verificar?camara={cid}','¿Verificar los parámetros de "
                      f"{jsq(cam.location or cam.id)}? La imagen cambia unos segundos por parámetro y queda "
                      f"como estaba.','Verificar')\">Verificar parámetros</button></div></div>")
         else:
             h.append("<div class=note>Leyendo la configuración de la cámara (solo lectura). Si no avanza, "
                      "revisar que esté en línea con la IP y los datos de acceso de abajo.</div>")
     h.append("</div>")
-    # selector de dia
-    h.append("<div class=days>")
-    qc = f"?camara={esc(cam.id)}&"
-    h.append(f"<a href='{qc}dia=todo' class='{'active' if view == 'todo' else ''}'>Todas las pruebas</a>")
-    for s in sessions:
-        st = {"running": "en curso", "finished": "completa", "stopped": "detenida"}.get(s["status"], s["status"])
-        act = "active" if str(view) == str(s["id"]) else ""
-        link = f"<a href='{qc}dia={s['id']}' class='{act}'>Día {s['day']}<small>{fmt_ts(s['started_ts'])} · {st}</small></a>"
-        if s["status"] == "running":
-            h.append(f"<span class=day>{link}</span>")
-            continue
-        n_ev = store.one("select count(*) c from events where camera=? and session_id=?", cam.id, s["id"])["c"]
-        n_ex = store.one("select count(*) c from experiments where camera=? and session_id=?", cam.id, s["id"])["c"]
-        ask = (f"¿Borrar los datos del Día {s['day']}? Se borran {n_ev} vehículos, {n_ex} experimentos y sus fotos. "
-               f"Lo que aprendió ese día deja de usarse. No cambia nada en la cámara.")
-        h.append(f"<span class=day>{link}<button class=day-del type=button title='Borrar Día {s['day']}' "
-                 f"aria-label='Borrar Día {s['day']}' data-act onclick=\"act('/api/prueba/borrar?camara={esc(cam.id)}"
-                 f"&id={s['id']}','{esc(ask)}','Sí, borrar')\">{TRASH}</button></span>")
-    h.append("</div>")
-    blocks = [(w, block_data(store, cam, w.name, view, params_meta)) for w in cam.windows]
-    h.append(summary_html(blocks, min_samples(store, cam)))
-    for w, data in blocks:
-        h.append(block_html(cam, w, data))
-    h.append(scenes_html(store, cam, params_meta))
+    # calidad y perfil por contexto
+    for c in ("dia", "noche"):
+        x = ov["contexts"][c]
+        _, base = store.stable(cam.id, "base:" + c)
+        cur = " <span class='chip ok'>ahora</span>" if on and ctx == c else ""
+        h.append(f"<section class=card><div class=row><h2>{esc(CTX_LABEL[c])}{cur}</h2></div>"
+                 f"<div class=tbl-wrap><table class=tbl><tr><th>Placas leídas</th><th></th></tr>"
+                 f"<tr><td>Últimas 20</td><td>{_quality(x['last'])}</td></tr>"
+                 f"<tr><td>Últimas 24 h</td><td>{_quality(x['day'])}</td></tr>"
+                 f"<tr><td>Con la escena base (14 días)</td><td>{_quality(x['base'])}</td></tr></table></div>")
+        if x["profile"]:
+            h.append("<h3>Ajustes de este contexto</h3><div class=tbl-wrap><table class=tbl>"
+                     "<tr><th>Parámetro</th><th>Valor</th></tr>"
+                     + _profile_rows(x["profile"], base, params_meta) + "</table></div>")
+        else:
+            h.append("<p class=empty>Todavía no se usó este contexto con el modo continuo.</p>")
+        h.append("</section>")
+    h.append(steps_html(store, cam, params_meta))
+    # conexion
+    pw_hint = "dejar vacío para usar la guardada" if status.get("has_pass") else ""
+    h.append(f"<section class=card><h2>Conexión con la cámara</h2>"
+             f"<form class=start onsubmit=\"return connectCamera(event,'{cid}')\" autocomplete=off>"
+             f"<p class=t-sub style='font-size:13.5px;margin:2px 0 14px'>Se prueba con una sola consulta antes "
+             f"de guardar. Ojo: la cámara bloquea el usuario tras varios intentos fallidos.</p><div class=fields>"
+             f"<div><label for='ip-{cid}'>IP de la cámara</label><input id='ip-{cid}' name=host required "
+             f"value='{esc(status.get('host') or '')}' placeholder='192.168.1.64' inputmode=decimal></div>"
+             f"<div><label for='us-{cid}'>Usuario</label><input id='us-{cid}' name=user required "
+             f"value='{esc(status.get('user') or '')}'></div>"
+             f"<div><label for='pw-{cid}'>Contraseña</label><input id='pw-{cid}' name=password type=password "
+             f"placeholder='{pw_hint}' {'' if status.get('has_pass') else 'required'}></div>"
+             f"<button type=submit data-act>Guardar y probar</button></div>"
+             f"<p class=msg role=status></p></form></section>")
     h.append(backups_html(store, cam, params_meta))
     return "".join(h)
 
@@ -733,17 +520,17 @@ def backups_html(store, cam, params_meta):
     ready = any(p.get("role") == "scene_schedule" and p.get("write_verified")
                 for p in params_meta.values())
     cid = esc(cam.id)
-    sess = store.active_session(cam.id)
+    sess = bool((store.get_state(cam.id, "auto") or {}).get("on"))
     pending = store.get_state(cam.id, "backup_request")
     res = store.get_state(cam.id, "backup_result")
     items = backups.list_backups(os.path.join(store.data_dir, cam.id))
     h = ["<section class=card><div class=row><div><h2>Respaldos de la cámara</h2>"
          "<p class=sub>Guarda el horario de escenas, los ajustes de las 6 escenas y el video. "
-         "Si aplicas mejoras y no te convencen, vuelve a un respaldo. Al crear uno, la cámara "
+         "El modo continuo crea uno al encenderse y vuelve a él al apagarse. Al crear uno, la cámara "
          "pasa unos segundos por cada escena y vuelve a la suya.</p></div><span class=spacer></span>"]
     why = ("Primero hay que verificar los parámetros de la cámara." if not ready
-           else "Detén la prueba para crear o restaurar un respaldo: la cámara pasa por todas sus "
-                "escenas y alteraría el experimento." if sess else "")
+           else "Apaga el modo continuo para crear o restaurar un respaldo: la cámara pasa por "
+                "todas sus escenas." if sess else "")
     if pending:
         h.append("<span class='chip warn'>Pedido en curso: el motor lo ejecuta en su próximo ciclo</span>")
     elif why:
@@ -786,82 +573,12 @@ def backups_html(store, cam, params_meta):
     return "".join(h)
 
 
-def scenes_html(store, cam, params_meta):
-    """Tarjeta del horario de escenas: lo aplicado, lo propuesto y las acciones."""
-    from . import scenes
-    verified = {k: p for k, p in params_meta.items() if p.get("write_verified")}
-    if not any(p.get("role") == "scene_schedule" for p in verified.values()):
-        return ""
-    cid = esc(cam.id)
-    applied = store.get_state(cam.id, "scene_plan")
-    pending = store.get_state(cam.id, "scene_request")
-    res = store.get_state(cam.id, "scene_result")
-    sess = store.active_session(cam.id)
-    h = ["<section class=card><div class=row><div><h2>Horario de la cámara</h2>"
-         "<p class=sub>La cámara cambia de escena por hora; cada escena guarda sus propios ajustes. "
-         "Aquí se lleva lo mejor de cada bloque a ese horario, para que la cámara lo aplique sola.</p></div>"
-         "<span class=spacer></span>"]
-    h.append("<span class='chip ok'>Horario afinado aplicado</span>" if applied
-             else "<span class=chip>Horario original de la cámara</span>")
-    h.append("</div>")
-
-    def table(ranges):
-        t = ["<div class=tbl-wrap><table class=tbl><tr><th>Horario</th><th>Escena</th>"
-             "<th>Ajustes</th><th>Bloques</th></tr>"]
-        for r in ranges:
-            what = ("Originales de la cámara" if r["kind"] == "orig" else "Afinados en la prueba")
-            names = ", ".join(BLOCK_NAMES.get(b, b) for b in r["blocks"])
-            t.append(f"<tr><td class=mono>{scenes.hhmm(r['begin'])}–{scenes.hhmm(r['end'])}</td>"
-                     f"<td class=mono>{esc(r['scene'])}</td><td class='{'chg' if r['kind'] == 'tuned' else 'same'}'>"
-                     f"{what}</td><td>{esc(names)}</td></tr>")
-        t.append("</table></div>")
-        return "".join(t)
-
-    if applied:
-        h.append(f"<h3>Aplicado el {fmt_ts(applied['at'])}</h3>{table(applied['ranges'])}")
-    try:
-        plan = scenes.plan_for(store, cam, verified)
-    except scenes.SceneError as e:
-        plan = None
-        h.append(f"<p class=empty>{esc(e)}</p>")
-    if plan:
-        h.append(f"<h3>{'Propuesta con los resultados actuales' if applied else 'Propuesta'}</h3>")
-        if not plan["scene_of"]:
-            h.append("<p class=empty>Ningún bloque tiene todavía ajustes propios: el horario "
-                     "quedaría igual al original.</p>")
-        else:
-            h.append(table(plan["ranges"]))
-            for n in plan["notes"]:
-                h.append(f"<div class=note>{esc(n)}</div>")
-    btns = []
-    if pending:
-        btns.append("<span class='chip warn'>Pedido en curso: el motor lo ejecuta en su próximo ciclo</span>")
-    else:
-        if plan and plan["scene_of"] and not sess:
-            btns.append(f"<button data-act onclick=\"act('/api/escenas/aplicar?camara={cid}',"
-                        f"'¿Escribir este horario en la cámara? Se respaldan el horario y las escenas "
-                        f"que se modifican.')\">Aplicar horario en la cámara</button>")
-        elif sess:
-            btns.append("<span class=t-sub>Para aplicar el horario, primero termina o detén la prueba.</span>")
-        if applied:
-            btns.append(f"<button class=danger data-act onclick=\"act('/api/escenas/revertir?camara={cid}',"
-                        f"'¿Volver al horario y las escenas originales de la cámara?')\">"
-                        f"Volver al horario original</button>")
-    if btns:
-        h.append(f"<div class=row style='margin-top:14px'>{''.join(btns)}</div>")
-    if res:
-        cls = "ok" if res["ok"] else "bad"
-        h.append(f"<p class='msg {cls}'>{fmt_ts(res['at'])}: {esc(res['text'])}</p>")
-    h.append("</section>")
-    return "".join(h)
-
-
 NEW_TAB = "__nueva"
 ADD_CAMERA = (
     "<section class='card addcam'><h1>Agregar cámara</h1>"
     "<form onsubmit=\"return addCamera(event)\" autocomplete=off>"
     "<p class=t-sub style='font-size:13.5px;margin:8px 0 14px'>Por ejemplo la cámara de salida. Usa los mismos "
-    "bloques y límites que la primera cámara, con sus propios datos, pruebas y respaldos. Se prueba la "
+    "límites que la primera cámara, con sus propios datos, perfiles y respaldos. Se prueba la "
     "conexión con una sola consulta antes de guardarla.</p><div class=fields>"
     "<div><label for=ac-name>Nombre</label><input id=ac-name name=name required maxlength=40 "
     "placeholder='Salida principal'></div>"
@@ -885,14 +602,14 @@ def tabs_html(cams_meta, sel):
     return "".join(h)
 
 
-def render(store, cams_meta, view="todo", sel=None):
+def render(store, cams_meta, sel=None, rules=None):
     """cams_meta: lista de (cam, params_meta, status_dict). sel: camara a
     mostrar (pestana); por defecto la primera."""
     ids = [c.id for c, _, _ in cams_meta]
     if sel != NEW_TAB and sel not in ids:
         sel = ids[0] if ids else NEW_TAB
     body = tabs_html(cams_meta, sel) + ("".join(
-        camera_html(store, c, pm, st, view) for c, pm, st in cams_meta if c.id == sel)
+        camera_html(store, c, pm, st, rules) for c, pm, st in cams_meta if c.id == sel)
         if sel != NEW_TAB else ADD_CAMERA)
     return (f"<!DOCTYPE html><html lang=es><head><meta charset=utf-8>"
             f"<meta name=viewport content='width=device-width,initial-scale=1'>"

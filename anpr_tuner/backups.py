@@ -3,7 +3,7 @@
 Un respaldo guarda el horario de escenas, el documento de imagen completo de
 cada escena y el documento del stream principal en
 data/<cam>/respaldos/<fecha>/. Restaurar los devuelve, verifica la relectura y
-toma el resultado como nueva configuracion inicial (__default__).
+anota el resultado como configuracion original (__default__).
 
 Leer cada escena exige desactivar el horario y pasar por todas las escenas
 (~15 s); al terminar se vuelve a la escena y al horario de antes. Lo ejecuta el
@@ -50,8 +50,10 @@ def _paths(ag):
 
 
 def _check_idle(ag):
-    if ag.store.active_session(ag.cam.id) or ag.state("experiment"):
-        raise scenes.SceneError("hay una prueba en curso: detenerla antes")
+    """Un respaldo manual pasa la camara por todas sus escenas: no se mezcla
+    con el control continuo (que crea y restaura el suyo con internal=True)."""
+    if (ag.state("auto") or {}).get("on"):
+        raise scenes.SceneError("el modo continuo está encendido: apagarlo antes")
 
 
 def create(ag, note=""):
@@ -91,13 +93,14 @@ def create(ag, note=""):
     return bid
 
 
-def restore(ag, bid):
+def restore(ag, bid, internal=False):
     if not ID_RE.match(bid or ""):
         raise scenes.SceneError("respaldo inválido")
     d = os.path.join(ag.dir, "respaldos", bid)
     if not os.path.exists(os.path.join(d, "meta.json")):
         raise scenes.SceneError(f"no existe el respaldo {bid}")
-    _check_idle(ag)
+    if not internal:
+        _check_idle(ag)
     with open(os.path.join(d, "meta.json")) as f:
         meta = json.load(f)
     sk, sck, img, stream = _paths(ag)
@@ -127,8 +130,7 @@ def restore(ag, bid):
     if scenes._leaves(ag.client.get(sw).content) != scenes._leaves(sched_raw):
         raise scenes.SceneError("el horario no quedó igual al respaldo")
     # la camara es ahora el respaldo: se descartan estados del horario afinado
-    for k in ("scene_pin", "scene_plan", "scene_backup"):
-        ag.set_state(k, None)
+    ag.set_state("scene_pin", None)
     from .engine import DEFAULT_WINDOW
     from .store import config_hash
     cur = ag.read_current(force=True)

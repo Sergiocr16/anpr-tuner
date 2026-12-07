@@ -15,7 +15,6 @@ import xml.etree.ElementTree as ET
 from . import isapi
 
 ALERT_STREAM = "/ISAPI/Event/notification/alertStream"
-RAW_KEEP = 30
 
 
 def _headers(block):
@@ -156,20 +155,23 @@ class AlertStream(threading.Thread):
         self.last_seen = 0.0  # ultimo dato recibido (latido)
         self.connected = False
         self.error = None
-        self._raw_saved = len(os.listdir(raw_dir)) if os.path.isdir(raw_dir) else 0
         self._parts_noted = 0
+        self._struct_noted = 0
 
-    def _save_raw(self, h, body):
-        if self._raw_saved >= RAW_KEEP * 3:
+    def _note_structure(self, body):
+        """Diagnostico sin datos personales: nombres de las etiquetas de los
+        primeros eventos (nunca sus valores), para saber que manda el firmware."""
+        if self._struct_noted >= 3:
+            return
+        self._struct_noted += 1
+        try:
+            root, _ = isapi.parse_xml(body)
+            tags = sorted({el.tag for el in root.iter()})
+        except Exception:
             return
         os.makedirs(self.raw_dir, mode=0o700, exist_ok=True)
-        ext = "jpg" if "image" in h.get("content-type", "") else (
-            "json" if "json" in h.get("content-type", "") else "xml")
-        p = os.path.join(self.raw_dir, f"{time.strftime('%Y%m%d-%H%M%S')}-{self._raw_saved:03d}.{ext}")
-        with open(p, "wb") as f:
-            f.write(body)
-        os.chmod(p, 0o600)
-        self._raw_saved += 1
+        with open(os.path.join(self.raw_dir, "estructura.log"), "a") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {' '.join(tags)}\n")
 
     def _note_part(self, h, body):
         """Diagnostico sin datos personales: tipo y tamano de las partes que no
@@ -214,8 +216,6 @@ class AlertStream(threading.Thread):
                             name = (h.get("content-id") or h.get("content-disposition", "")
                                     or f"img{len(pending['images'])}")
                             pending["images"][name] = body
-                            if self._raw_saved < RAW_KEEP * 3 and pending.get("_raw"):
-                                self._save_raw(h, body)
                         continue
                     ev = parse_event(body, ct)
                     if ev is None:
@@ -223,9 +223,7 @@ class AlertStream(threading.Thread):
                         continue  # latidos (videoloss), otros eventos
                     if pending is not None:
                         self.on_event(pending)
-                    ev["_raw"] = self._raw_saved < RAW_KEEP * 3
-                    if ev["_raw"]:
-                        self._save_raw(h, body)
+                    self._note_structure(body)
                     ev["received_ts"] = time.time()
                     if self.on_detect:
                         try:

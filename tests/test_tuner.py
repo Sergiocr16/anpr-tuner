@@ -6,14 +6,12 @@ import sys
 import tempfile
 import time
 import unittest
-from datetime import time as datetime_time
-from datetime import datetime
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from PIL import Image  # noqa: E402
 
-from anpr_tuner import config as C, discovery, events, isapi, quality, scenes  # noqa: E402
+from anpr_tuner import backups, config as C, control, discovery, engine, events, isapi, quality, report, scenes  # noqa: E402
 from anpr_tuner.engine import Agent  # noqa: E402
 from anpr_tuner.store import Store  # noqa: E402
 
@@ -95,20 +93,6 @@ class TestGuards(unittest.TestCase):
         c.check_writable("/ISAPI/Image/channels/1")
 
 
-class TestWindows(unittest.TestCase):
-    def test_contains(self):
-        w = C.Window("m", ["monday"], C._hhmm("06:00"), C._hhmm("09:00"))
-        self.assertTrue(w.contains(datetime(2026, 12, 7, 6, 0)))   # lunes
-        self.assertFalse(w.contains(datetime(2026, 12, 7, 9, 0)))
-        self.assertFalse(w.contains(datetime(2026, 12, 8, 7, 0)))  # martes
-
-    def test_midnight(self):
-        w = C.Window("n", ["monday"], C._hhmm("22:00"), C._hhmm("02:00"))
-        self.assertTrue(w.contains(datetime(2026, 12, 7, 23, 0)))
-        self.assertTrue(w.contains(datetime(2026, 12, 8, 1, 0)))   # martes madrugada
-        self.assertFalse(w.contains(datetime(2026, 12, 7, 1, 0)))
-
-
 class TestDiscovery(unittest.TestCase):
     def test_derive(self):
         p = discovery.derive_params("image", "/ISAPI/Image/channels/1", IMAGE_XML, IMAGE_CAPS)
@@ -181,17 +165,6 @@ class TestQuality(unittest.TestCase):
         self.assertFalse(quality.plate_format_ok("A1"))
 
 
-class TestExamples(unittest.TestCase):
-    def test_best_typical_worst(self):
-        rows = [{"crop_path": f"c{i}", "format_ok": int(i != 0), "quality": q}
-                for i, q in enumerate([0.9, 0.2, 0.5, 0.7, 0.4])]
-        got = dict((lab, r["crop_path"]) for lab, r in quality.pick_examples(rows))
-        self.assertEqual(got, {"Mejor": "c3", "Típica": "c2", "Peor": "c0"})
-        one = quality.pick_examples(rows[:1])
-        self.assertEqual([lab for lab, _ in one], ["Mejor"])  # sin repetir foto
-        self.assertEqual(quality.pick_examples([]), [])
-
-
 class TestSplitImages(unittest.TestCase):
     def test_only_plate_crop(self):
         crop = jpeg(144, 96)
@@ -229,402 +202,6 @@ class TestLaneZone(unittest.TestCase):
         self.assertTrue(quality.in_lane_zone(lines, None))
 
 
-class TestEngine(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.mkdtemp()
-        cfg = os.path.join(self.tmp, "c.yaml")
-        with open(cfg, "w") as f:
-            f.write("""
-global: {data_dir: data, utc_offset_hours: -6}
-cameras:
-  - id: cam1
-    operating_mode: commissioning
-    tuning_windows: [{name: todo, start: "00:00", end: "23:59"}]
-    low_traffic: off
-    start_margin_minutes: 0
-    minimum_vehicle_samples: 10
-    baseline_samples: 10
-    change_cooldown_minutes: 0
-    allowed_parameters: all_verified
-""")
-        self.s = C.load(cfg)
-        self.cam = self.s.cameras[0]
-        d = os.path.join(self.s.data_dir, "cam1")
-        os.makedirs(d)
-        params = discovery.derive_params("image", "/ISAPI/Image/channels/1", IMAGE_XML, IMAGE_CAPS)
-        for p in params.values():
-            p["write_verified"] = True
-        with open(os.path.join(d, "verified_params.json"), "w") as f:
-            json.dump(params, f)
-        self.params = params
-        self.store = Store(os.path.join(self.s.data_dir, "t.db"))
-        self.fake = FakeCamera()
-        self.ag = Agent(self.s, self.cam, self.store, self.fake, lambda m: None)
-        self.sid = self.store.start_session("cam1", 24)
-
-    def feed(self, n, read_ok):
-        for i in range(n):
-            self.ag.on_event({"received_ts": time.time(), "plate": "ABC123" if read_ok(i) else "",
-                              "confidence": 90, "direction": "forward", "lane": "1",
-                              "plate_type": "", "event_type": "anpr", "pictures": [],
-                              "images": {"licensePlatePicture": jpeg(96, 30),
-                                         "vehiclePicture": jpeg(400, 300, 100, False)}})
-
-    def start_experiment(self):
-        self.ag.tick()
-        self.feed(12, lambda i: i % 2 == 0)  # linea base 50%
-        self.ag.tick()
-        exp = self.ag.state("experiment")
-        self.assertIsNotNone(exp, "debio iniciar un experimento")
-        exp["warm_until"] = time.time() - 1  # saltar estabilizacion
-        self.ag.set_state("experiment", exp)
-        return exp
-
-    def test_keep_when_better(self):
-        exp = self.start_experiment()
-        self.feed(30, lambda i: True)
-        self.ag.tick()
-        r = self.store.one("select status from experiments where id=?", exp["id"])
-        self.assertEqual(r["status"], "kept")
-        h, _ = self.store.stable("cam1", "todo")
-        self.assertEqual(h, exp["new_hash"])
-
-    def test_revert_when_worse(self):
-        exp = self.start_experiment()
-        self.feed(12, lambda i: False)
-        self.ag.tick()
-        r = self.store.one("select status from experiments where id=?", exp["id"])
-        self.assertEqual(r["status"], "reverted")
-        self.assertEqual(self.ag.read_current(force=True)[exp["key"]], exp["old"])
-
-    def test_panel_without_login(self):
-        import threading, urllib.request
-        import tuner
-        srv = tuner.start_panel(self.s, {}, self.store, [self.cam], "127.0.0.1", 0)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}/") as r:
-                self.assertEqual(r.status, 200)
-        finally:
-            srv.shutdown()
-
-    def test_write_env(self):
-        p = os.path.join(self.tmp, "e.env")
-        with open(p, "w") as f:
-            f.write("# comentario\nA=1\nCAM_X_PASS=vieja\n")
-        C.write_env(p, {"CAM_X_PASS": "nueva", "CAM_X_HOST": "10.0.0.2"})
-        txt = open(p).read()
-        self.assertIn("# comentario", txt)
-        self.assertIn("A=1", txt)
-        self.assertIn("CAM_X_PASS=nueva", txt)
-        self.assertNotIn("vieja", txt)
-        self.assertEqual(os.stat(p).st_mode & 0o777, 0o600)
-        self.assertTrue(C.HOST_RE.match("192.168.68.100"))
-        self.assertFalse(C.HOST_RE.match("1.2.3.4/../x"))
-
-    def test_retention(self):
-        exp = self.start_experiment()
-        self.feed(5, lambda i: True)
-        old = time.time() - 40 * 86400
-        self.store.x("update events set ts=?", old)  # todo "viejo"
-        crops = [r["crop_path"] for r in self.store.q("select crop_path from events")]
-        self.assertTrue(all(os.path.exists(os.path.join(self.ag.dir, c)) for c in crops))
-        self.ag.cleanup()
-        left = [r["crop_path"] for r in self.store.q(
-            "select crop_path from events where crop_path is not null")]
-        # quedan los del experimento y el mejor de la linea base; el resto se borra
-        self.assertLess(len(left), len(crops))
-        self.assertTrue(self.store.one("select count(*) c from events where experiment_id=?"
-                                       " and crop_path is not null", exp["id"])["c"] > 0)
-        for c in set(crops) - set(left):
-            self.assertFalse(os.path.exists(os.path.join(self.ag.dir, c)))
-        self.assertFalse(any(f.endswith("-scene.jpg") for _, _, fs in
-                             os.walk(os.path.join(self.ag.dir, "captures")) for f in fs))
-
-    def test_other_lane_ignored(self):
-        self.cam.lane_x = (0.0, 450.0)
-        self.ag.read_current(force=True)
-        base = {"received_ts": time.time(), "plate": "", "confidence": 0, "direction": "forward",
-                "lane": "1", "plate_type": "", "event_type": "anpr", "pictures": [],
-                "images": {"vehiclePicture": jpeg(400, 300, 100, False)}}
-        self.ag.on_event(dict(base, vehicle_rect={"X": "512", "Y": "58", "width": "240", "height": "325"}))
-        self.ag.on_event(dict(base, vehicle_rect={"X": "27", "Y": "54", "width": "290", "height": "325"}))
-        rows = self.store.q("select ignored from events order by id")
-        self.assertEqual([r["ignored"] for r in rows], ["otro carril", None])
-        self.assertEqual(self.store.stats("cam1", self.ag.current_hash)["n"], 1)
-
-    def test_other_lane_by_camera_lines(self):
-        self.ag.lane_lines = quality.lane_lines(VD_XML)
-        self.ag.read_current(force=True)
-        base = {"received_ts": time.time(), "plate": "", "confidence": 0, "direction": "forward",
-                "lane": "1", "plate_type": "", "event_type": "anpr", "pictures": [],
-                "images": {"vehiclePicture": jpeg(400, 300, 100, False)}}
-        self.ag.on_event(dict(base, vehicle_rect={"X": "512", "Y": "58", "width": "240", "height": "325"}))
-        self.assertEqual(self.store.one("select ignored from events")["ignored"], "otro carril")
-
-    def test_shutter_cap_and_directions(self):
-        from anpr_tuner import engine
-        self.ag.read_current(force=True)
-        key = "image:Shutter/ShutterLevel"   # actual 1/100
-        self.assertEqual(self.ag.next_value(key, -1), "1/250")
-        self.cam.limits["exposure_time"] = C.Limit(0.00001, 0.004, 1)
-        self.assertIsNone(self.ag.next_value(key, +1))  # 1/50 pasa el tope de 1/250
-        self.assertEqual(self.ag.next_value(key, -1), "1/250")
-        # fantasmas: WDR y HLC hacia apagado; quemada: ganancia abajo primero
-        self.assertIn(("wdr", -1), engine.MOVES["C_motion_blur"])
-        self.assertIn(("hlc", -1), engine.MOVES["C_motion_blur"])
-        self.assertEqual(engine.MOVES["A_sobreexposicion"][0], ("gain", -1))
-        self.assertNotIn(("wdr_level", +1), engine.MOVES["_sin_lectura"])
-
-    def test_wdr_enum_order(self):
-        self.ag.params["w"] = {"type": "enum", "role": "wdr", "options": ["close", "open", "auto"],
-                               "path": "/ISAPI/Image/channels/1", "selector": ["WDR", "mode"]}
-        self.ag.actual["w"] = "close"
-        self.assertEqual(self.ag.next_value("w", +1), "auto")
-        self.assertIsNone(self.ag.next_value("w", -1))
-        self.ag.actual["w"] = "open"
-        self.assertEqual(self.ag.next_value("w", -1), "auto")
-
-    def test_delete_day(self):
-        exp = self.start_experiment()
-        self.feed(30, lambda i: True)
-        self.ag.tick()
-        self.assertEqual(self.store.stable("cam1", "todo")[0], exp["new_hash"])  # aprendio algo
-        with self.assertRaises(ValueError):
-            self.store.delete_session("cam1", self.sid)  # en curso: no se borra
-        self.store.end_session("cam1", "stopped")
-        sess, crops, n_ev, n_ex = self.store.delete_session("cam1", self.sid)
-        self.assertEqual((sess["day"], n_ex), (1, 1))
-        self.assertGreater(n_ev, 0)
-        self.assertTrue(crops)
-        self.assertEqual(self.store.one("select count(*) c from events where session_id=?", self.sid)["c"], 0)
-        self.assertEqual(self.store.sessions("cam1"), [])
-        self.assertEqual(self.store.stable("cam1", "todo"), (None, None))  # olvida lo aprendido
-        with self.assertRaises(KeyError):
-            self.store.delete_session("cam1", self.sid)
-
-    def test_no_session_no_experiment(self):
-        self.store.end_session("cam1", "stopped")
-        self.ag.tick()
-        self.feed(12, lambda i: i % 2 == 0)
-        self.ag.tick()
-        self.assertIsNone(self.ag.state("experiment"))
-
-    def test_session_expiry_restores_initial(self):
-        exp = self.start_experiment()
-        self.store.x("update sessions set ends_ts=? where id=?", time.time() - 1, self.sid)
-        self.ag.tick()
-        self.assertIsNone(self.store.active_session("cam1"))
-        self.assertIsNone(self.ag.state("experiment"))
-        self.assertEqual(self.ag.read_current(force=True)[exp["key"]], exp["old"])
-        st = self.store.one("select status from sessions where id=?", self.sid)["status"]
-        self.assertEqual(st, "finished")
-
-    def test_second_day_numbering(self):
-        self.store.end_session("cam1", "finished")
-        sid2 = self.store.start_session("cam1", 24)
-        self.assertEqual(self.store.one("select day from sessions where id=?", sid2)["day"], 2)
-        self.assertIsNone(self.store.start_session("cam1", 24))  # una a la vez
-
-    def test_panel(self):
-        from anpr_tuner import report
-        exp = self.start_experiment()
-        self.feed(30, lambda i: True)
-        self.ag.tick()
-        for view in ("todo", str(self.sid)):
-            page = report.render(self.store, [(self.cam, self.params, {"connected": True})], view)
-            self.assertIn("Cómo se ve la placa en cada mejora", page)
-            self.assertIn("Mejora 1", page)
-            self.assertIn("Día 1", page)
-            self.assertIn("Detener prueba", page)
-            self.assertIn("Típica", page)
-            self.assertIn("Peor", page)
-            self.assertNotIn("confirm(", page)
-            self.assertNotIn("alert(", page)
-            self.assertIn("<dialog id=dlg", page)
-            self.assertIn("Resumen de mejora", page)
-
-    def test_http_endpoints(self):
-        import base64, threading, urllib.request, urllib.error
-        import tuner
-        envp = os.path.join(self.tmp, ".env")
-        with open(envp, "w") as f:
-            f.write("PANEL_USER=u\nPANEL_PASS=clave1234\n")
-        os.chmod(envp, 0o600)
-        srv = tuner.start_panel(self.s, {"PANEL_USER": "u", "PANEL_PASS": "clave1234", "__path__": envp},
-                                self.store, [self.cam], "127.0.0.1", 0)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        port = srv.server_address[1]
-        auth = "Basic " + base64.b64encode(b"u:clave1234").decode()
-
-        def call(path, method="GET", headers=None):
-            req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method,
-                                         headers=headers or {})
-            try:
-                with urllib.request.urlopen(req) as r:
-                    return r.status
-            except urllib.error.HTTPError as e:
-                return e.code
-        try:
-            self.assertEqual(call("/"), 401)
-            self.assertEqual(call("/", headers={"Authorization": auth}), 200)
-            self.assertEqual(call("/t.db", headers={"Authorization": auth}), 404)
-            req = urllib.request.Request(f"http://127.0.0.1:{port}/api/estado?camara=cam1",
-                                         headers={"Authorization": auth})
-            with urllib.request.urlopen(req) as r:
-                st = json.loads(r.read())
-            self.assertEqual(st, {"pending": False, "last": None})
-            self.assertEqual(call("/api/estado?camara=x", headers={"Authorization": auth}), 404)
-            hh = {"Authorization": auth, "X-Requested-With": "anpr-tuner"}
-            self.assertEqual(call("/api/respaldo/borrar?camara=cam1&id=../x", "POST", hh), 404)
-            self.assertEqual(call(f"/api/prueba/borrar?camara=cam1&id={self.sid}", "POST", hh), 409)  # en curso
-            self.assertEqual(call("/api/prueba/borrar?camara=cam1&id=x", "POST", hh), 404)
-            self.assertEqual(call("/api/respaldo/borrar?camara=cam1&id=20260101-000000", "POST", hh), 404)
-            self.assertEqual(call("/api/respaldo/borrar?camara=cam1&id=20260101-000000", "POST",
-                                  {"Authorization": auth}), 403)  # sin cabecera anti-CSRF
-            self.assertEqual(call("/api/prueba/detener?camara=cam1", "POST",
-                                  {"Authorization": auth}), 403)  # sin cabecera anti-CSRF
-            h = {"Authorization": auth, "X-Requested-With": "anpr-tuner"}
-            self.assertEqual(call("/api/prueba/iniciar?camara=cam1", "POST", h), 409)  # ya hay una
-            self.assertEqual(call("/api/prueba/detener?camara=cam1", "POST", h), 200)
-            # camara inexistente: no inicia la prueba
-            real_connect = srv.connect_camera
-            req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/prueba/iniciar?camara=cam1", method="POST",
-                headers=dict(h, **{"Content-Type": "application/json"}),
-                data=json.dumps({"host": "127.0.0.1:9", "user": "a", "password": "b"}).encode())
-            with self.assertRaises(urllib.error.HTTPError) as cm:
-                urllib.request.urlopen(req)
-            self.assertEqual(cm.exception.code, 400)
-            self.assertIn("no responde", cm.exception.read().decode())
-            self.assertIsNone(self.store.active_session("cam1"))
-            # camara que responde (simulada)
-            seen = {}
-            srv.connect_camera = lambda cam, body: (seen.update(body) or True, "iDS-TEST")
-            req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/prueba/iniciar?camara=cam1", method="POST",
-                headers=dict(h, **{"Content-Type": "application/json"}),
-                data=json.dumps({"host": "10.0.0.5", "user": "admin", "password": "x"}).encode())
-            with urllib.request.urlopen(req) as r:
-                self.assertEqual(r.status, 200)
-            self.assertEqual(seen["host"], "10.0.0.5")
-            self.assertEqual(self.store.active_session("cam1")["day"], 2)
-            self.assertTrue(callable(real_connect))
-        finally:
-            srv.shutdown()
-
-
-    def test_add_camera_from_panel(self):
-        import threading, urllib.request, urllib.error
-        import tuner
-        cfg = os.path.join(self.tmp, "c.yaml")
-        envp = os.path.join(self.tmp, ".env")
-        with open(envp, "w") as f:
-            f.write("")
-        os.chmod(envp, 0o600)
-        self.assertEqual(C.slug("Salida Principal ñ"), "salida_principal_n")
-        cams = [self.cam]
-        srv = tuner.start_panel(self.s, {"__path__": envp}, self.store, cams, "127.0.0.1", 0)
-        added = []
-        srv.add_camera, srv.config_path = (lambda c: (cams.append(c), added.append(c))), cfg
-        srv.connect_camera = lambda cam, body: (body["host"] == "10.0.0.6", "iDS-TEST")
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        port = srv.server_address[1]
-
-        def post(body):
-            req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/camara/agregar", method="POST",
-                headers={"X-Requested-With": "anpr-tuner", "Content-Type": "application/json"},
-                data=json.dumps(body).encode())
-            try:
-                with urllib.request.urlopen(req) as r:
-                    return r.status, r.read().decode()
-            except urllib.error.HTTPError as e:
-                return e.code, e.read().decode()
-        try:
-            before = open(cfg).read()
-            code, _ = post({"name": "Salida", "host": "10.0.0.9", "user": "a", "password": "b"})
-            self.assertEqual(code, 400)  # no responde: no se guarda nada
-            self.assertEqual(open(cfg).read(), before)
-            self.assertEqual(post({"name": "cam1", "host": "10.0.0.6", "user": "a", "password": "b"})[0], 400)
-            code, txt = post({"name": "Salida", "host": "10.0.0.6", "user": "a", "password": "b"})
-            self.assertEqual(code, 200, txt)
-            s2 = C.load(cfg)
-            self.assertEqual([c.id for c in s2.cameras], ["cam1", "salida"])
-            self.assertEqual(s2.cameras[1].operating_mode, "commissioning")
-            self.assertEqual(added[0].id, "salida")
-            self.assertTrue(os.path.exists(cfg + ".bak"))
-            self.assertEqual(post({"name": "Salida", "host": "10.0.0.6", "user": "a", "password": "b"})[0], 400)
-            self.assertEqual(json.loads(txt)["id"], "salida")
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/") as r:
-                page = r.read().decode()
-            self.assertIn("+ Agregar cámara", page)
-            self.assertIn("?camara=salida", page)  # pestana de la nueva
-            self.assertEqual(page.count("Afinado de imagen ANPR"), 1)  # solo la pestana activa
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/?camara=salida&dia=todo") as r:
-                page = r.read().decode()
-            self.assertIn("?camara=salida&dia=todo", page)
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/?camara=__nueva") as r:
-                page = r.read().decode()
-            self.assertIn("addCamera(event)", page)
-            self.assertNotIn("Afinado de imagen ANPR", page)
-        finally:
-            srv.shutdown()
-
-    def test_rename_and_remove_camera_text(self):
-        cfg = os.path.join(self.tmp, "c.yaml")
-        t = C.add_camera_text(cfg, "salida", "Salida")
-        with open(cfg, "w") as f:
-            f.write(t)
-        t = C.rename_camera_text(cfg, "salida", "Salida «norte»: O'Neil")
-        with open(cfg, "w") as f:
-            f.write(t)
-        self.assertEqual([(c.id, c.location) for c in C.load(cfg).cameras],
-                         [("cam1", ""), ("salida", "Salida «norte»: O'Neil")])
-        t = C.rename_camera_text(cfg, "cam1", "Entrada")  # sin location: se agrega
-        with open(cfg, "w") as f:
-            f.write(t)
-        self.assertEqual(C.load(cfg).cameras[0].location, "Entrada")
-        with self.assertRaises(C.ConfigError):
-            C.rename_camera_text(cfg, "cam1", "   ")
-        t = C.remove_camera_text(cfg, "salida")
-        with open(cfg, "w") as f:
-            f.write(t)
-        self.assertEqual([c.id for c in C.load(cfg).cameras], ["cam1"])
-        self.assertNotIn("agregada desde el panel", open(cfg).read())
-        with self.assertRaises(C.ConfigError):
-            C.remove_camera_text(cfg, "cam1")  # debe quedar al menos una
-        envp = os.path.join(self.tmp, "e.env")
-        C.write_env(envp, {"A_HOST": "1", "B_HOST": "2"})
-        C.write_env(envp, {"A_HOST": None})
-        self.assertEqual(open(envp).read(), "B_HOST=2\n")
-
-    def test_backup_card_always_visible(self):
-        from anpr_tuner import report
-        html = report.backups_html(self.store, self.cam, self.params)
-        self.assertIn("Respaldos de la cámara", html)  # sin verificar el horario: visible
-        self.assertIn("<button disabled", html)  # sin verificar o con prueba en curso
-
-    def test_verify_from_panel(self):
-        vp = os.path.join(self.s.data_dir, "cam1", "verified_params.json")
-        params = json.load(open(vp))
-        for p in params.values():
-            p["write_verified"] = False
-        with open(vp, "w") as f:
-            json.dump(params, f)
-        ag = Agent(self.s, self.cam, self.store, self.fake, lambda m: None)
-        self.assertEqual(ag.params, {})
-        before = {k: self.fake.read_value(p["path"], p["selector"]) for k, p in params.items()}
-        self.store.set_state("cam1", "verify_request", {"at": time.time()})
-        ag.tick()
-        res = self.store.get_state("cam1", "verify_result")
-        self.assertTrue(res["ok"], res)
-        self.assertIsNone(self.store.get_state("cam1", "verify_request"))
-        self.assertTrue(ag.params)
-        self.assertEqual({k: self.fake.read_value(p["path"], p["selector"]) for k, p in params.items()},
-                         before)  # quedo como estaba
-
-
 SW_PATH = "/ISAPI/Image/channels/1/DisplayParamSwitch"
 SC_PATH = "/ISAPI/Image/channels/1/mountingScenario"
 IM_PATH = "/ISAPI/Image/channels/1"
@@ -642,181 +219,17 @@ ORIG_RANGES = [(0, 360, "frontlight"), (360, 960, "normal"), (960, 1440, "frontl
 
 
 
-class TestLowTraffic(TestEngine):
-    """Modo bajo transito: grupos de luz, residentes, pausa entre bloques."""
-    def setUp(self):
-        super().setUp()
-        self.cam.low_traffic = "on"
-        self.cam.light_groups = {"g1": ["a", "a2"], "g2": ["b"]}
-        self.W = {n: C.Window(n, C.DAYS, datetime_time(0), datetime_time(23, 59)) for n in ("a", "a2", "b")}
-        self.cam.windows = list(self.W.values())
-        self.win = "a"
-        self.cam.window_at = lambda dt: self.W[self.win]
+def hhmm(m):
+    return f"{m // 60:02d}:{m % 60:02d}"
 
-    def feed_plates(self, plates):
-        for pl in plates:
-            self.ag.on_event({"received_ts": time.time(), "plate": pl, "confidence": 90,
-                              "direction": "forward", "lane": "1", "plate_type": "", "event_type": "anpr",
-                              "pictures": [], "images": {"licensePlatePicture": jpeg(96, 30),
-                                                         "vehiclePicture": jpeg(400, 300, 100, False)}})
 
-    def start_lt(self, base):
-        self.ag.tick()
-        self.feed_plates(base)
-        self.ag.tick()
-        exp = self.ag.state("experiment")
-        self.assertIsNotNone(exp, "debio iniciar un experimento")
-        self.assertTrue(exp["lt"])
-        self.assertEqual(exp["windows"], ["a", "a2"])
-        exp["warm_until"] = time.time() - 1
-        self.ag.set_state("experiment", exp)
-        return exp
-
-    def status(self, exp):
-        return self.store.one("select status from experiments where id=?", exp["id"])["status"]
-
-    def test_keep_with_few_samples_whole_group(self):
-        exp = self.start_lt(["ABC123", ""] * 4)  # 8 de base al 50%
-        self.feed_plates(["ABC123"] * 7)
-        self.ag.tick()
-        self.assertEqual(self.status(exp), "running")  # 7 < 8: sigue juntando
-        self.feed_plates(["ABC123"])
-        self.ag.tick()
-        self.assertEqual(self.status(exp), "kept")
-        for w in ("a", "a2"):
-            self.assertEqual(self.store.stable("cam1", w)[0], exp["new_hash"])
-        self.assertNotEqual(self.store.stable("cam1", "b")[0], exp["new_hash"])
-
-    def test_resident_misread_counts_as_failure(self):
-        exp = self.start_lt(["CCO385"] * 12)
-        # con formato de placa, pero CCQ385 es una mala lectura de un residente
-        self.feed_plates(["CCQ385"] * 6 + ["CCO385"] * 2)
-        self.ag.tick()
-        self.assertEqual(self.status(exp), "reverted")
-        res = json.loads(self.store.one("select result from experiments where id=?", exp["id"])["result"])
-        self.assertEqual(res["candidate"]["misread"], 6)
-        self.assertEqual(self.ag.read_current(force=True)[exp["key"]], exp["old"])
-
-    def test_pause_outside_group_and_resume(self):
-        exp = self.start_lt(["ABC123", ""] * 4)
-        self.feed_plates(["ABC123"] * 3)
-        self.win = "b"
-        self.ag.tick()  # sale del grupo: pausa
-        self.assertIsNone(self.ag.state("experiment"))
-        self.assertIn("g1", self.ag.state("paused_experiments"))
-        self.ag.tick()  # vuelve a la estable del bloque b
-        self.assertEqual(self.ag.read_current(force=True)[exp["key"]], exp["old"])
-        self.feed_plates(["ABC123"] * 5)  # en b: no cuentan para el experimento
-        self.assertEqual(self.store.one("select count(*) c from events where experiment_id=?",
-                                        exp["id"])["c"], 3)
-        self.win = "a2"
-        self.ag.tick()  # otra ventana del mismo grupo: se reanuda
-        self.assertEqual(self.ag.state("experiment")["id"], exp["id"])
-        self.assertEqual(self.ag.read_current(force=True)[exp["key"]], exp["new"])
-        self.assertEqual(self.status(exp), "running")
-
-    def test_carries_over_to_next_day(self):
-        exp = self.start_lt(["ABC123", ""] * 4)
-        self.ag.shutdown()
-        self.assertIn("g1", self.ag.state("paused_experiments"))
-        self.assertEqual(self.status(exp), "running")
-        self.store.end_session("cam1", "finished")
-        self.ag.tick()  # sin prueba: camara a la inicial, experimento en pausa
-        self.assertEqual(self.status(exp), "running")
-        self.assertEqual(self.ag.read_current(force=True)[exp["key"]], exp["old"])
-        self.feed_plates(["ABC123"] * 3)  # sin prueba: no cuentan
-        self.store.start_session("cam1", 24)
-        self.ag.tick()  # dia siguiente: se reanuda
-        self.assertEqual(self.ag.state("experiment")["id"], exp["id"])
-        self.assertEqual(self.ag.read_current(force=True)[exp["key"]], exp["new"])
-        e = self.ag.state("experiment")
-        e["warm_until"] = 0  # saltar estabilizacion
-        self.ag.set_state("experiment", e)
-        self.feed_plates(["ABC123"] * 8)
-        self.ag.tick()
-        self.assertEqual(self.status(exp), "kept")
-
-    def test_changed_base_drops_paused(self):
-        exp = self.start_lt(["ABC123", ""] * 4)
-        self.win = "b"
-        self.ag.tick()
-        self.store.set_stable("cam1", "a", "otro", {"x": 1})  # p.ej. respaldo restaurado
-        self.win = "a"
-        self.ag.tick()
-        self.assertEqual(self.status(exp), "inconclusive")
-        self.assertIsNone(self.ag.state("experiment"))
-
-    def test_auto_mode_and_session_length(self):
-        from anpr_tuner.engine import session_hours
-        self.cam.low_traffic = "auto"
-        self.assertTrue(self.ag.low_traffic())  # sin datos: bajo transito
-        self.assertEqual(session_hours(self.store, self.cam), 24)  # siempre un dia
-        self.ag._lt = None
-        self.cam.low_traffic_per_day = 1
-        self.feed_plates(["ABC123"] * 5)
-        self.assertFalse(self.ag.low_traffic())
-        self.assertEqual(session_hours(self.store, self.cam), 24)
-
-    def test_compares_block_by_block(self):
-        # la base del grupo mezcla un bloque facil (a) y uno dificil (a2)
-        self.ag.tick()
-        self.feed_plates(["ABC123"] * 8)
-        self.win = "a2"
-        self.feed_plates([""] * 8)
-        self.ag.tick()
-        exp = self.ag.state("experiment")
-        self.assertIsNotNone(exp)
-        exp["warm_until"] = 0
-        self.ag.set_state("experiment", exp)
-        # el cambio se prueba en el bloque dificil: 50% contra 0% de ese bloque
-        self.feed_plates(["ABC123", ""] * 4)
-        self.ag.tick()
-        self.assertEqual(self.status(exp), "kept")  # contra el 50% del grupo no se veria
-        res = json.loads(self.store.one("select result from experiments where id=?", exp["id"])["result"])
-        self.assertEqual(res["baseline"]["rate"], 0.0)
-        self.assertEqual(res["baseline"]["rate_pooled"], 0.5)
-
-    def test_normal_mode_pauses_on_block_change(self):
-        self.cam.low_traffic = "off"
-        self.ag.tick()
-        self.feed_plates(["ABC123", ""] * 6)
-        self.ag.tick()
-        exp = self.ag.state("experiment")
-        self.assertIsNotNone(exp)
-        self.assertFalse(exp["lt"])
-        self.win = "b"
-        self.ag.tick()
-        self.assertEqual(self.status(exp), "running")  # en pausa, no inconcluso
-        self.assertIn("a", self.ag.state("paused_experiments"))
-        self.win = "a2"  # otro bloque (sin grupo en modo normal): sigue en pausa
-        self.ag.tick()
-        self.assertIsNone(self.ag.state("experiment"))
-        self.win = "a"
-        self.ag.tick()
-        self.assertEqual(self.ag.state("experiment")["id"], exp["id"])
-        self.assertEqual(self.ag.read_current(force=True)[exp["key"]], exp["new"])
-
-    def test_no_start_right_before_block_ends(self):
-        from datetime import datetime as dtm
-        del self.cam.window_at  # ventanas reales
-        x = C.Window("x", C.DAYS, datetime_time(8), datetime_time(10))
-        y = C.Window("y", C.DAYS, datetime_time(10), datetime_time(12))
-        self.cam.windows = [x, y]
-        self.cam.start_margin_minutes = 15
-        d = dtm(2026, 12, 7, 9, 50)
-        self.assertTrue(self.ag._unit_ends_soon(x, d, ["x"]))
-        self.assertFalse(self.ag._unit_ends_soon(x, d, ["x", "y"]))  # sigue su grupo
-        self.assertFalse(self.ag._unit_ends_soon(x, d.replace(hour=9, minute=0), ["x"]))
-
-    def test_labels(self):
-        lab = quality.resident_labels({"CCO385": 3, "CCQ385": 1, "BZF683": 1, "CBP212": 2, "CBP21": 1})
-        self.assertEqual(lab, {"CCO385": 1, "CCQ385": 0, "CBP212": 1, "CBP21": 0})
-
-    # las pruebas heredadas de TestEngine asumen el modo normal
-    def _normal_only(self):
-        self.skipTest("prueba del modo normal")
-    test_keep_when_better = test_revert_when_worse = test_delete_day = _normal_only
-    test_session_expiry_restores_initial = _normal_only
+def parse_schedule(raw):
+    root, _ = isapi.parse_xml(raw)
+    mins = lambda t: int(t.split(":")[0]) * 60 + int(t.split(":")[1])
+    per = next(root.iter("Period"))
+    return (isapi.find(root, ["mode"]).text.strip(),
+            [(mins(t.find("beginTime").text), mins(t.find("endTime").text), t.find("linkScene").text.strip())
+             for t in per.iter("TimeRange")])
 
 
 class FakeSceneCamera:
@@ -847,7 +260,7 @@ class FakeSceneCamera:
         if path == SW_PATH:
             per = "".join(
                 f"<Period><id>{i}</id><TimeRangeList size='4'>" + "".join(
-                    f"<TimeRange><beginTime>{scenes.hhmm(b)}</beginTime><endTime>{scenes.hhmm(e)}"
+                    f"<TimeRange><beginTime>{hhmm(b)}</beginTime><endTime>{hhmm(e)}"
                     f"</endTime><linkScene>{sc}</linkScene></TimeRange>" for b, e, sc in self.ranges)
                 + "</TimeRangeList></Period>" for i in (1, 2))
             return (b'<DisplayParamSwitch xmlns="http://www.hikvision.com/ver20/XMLSchema">'
@@ -894,7 +307,7 @@ class FakeSceneCamera:
         isapi.Client.check_writable(self, path)
         self.puts.append((path, "documento", None))
         if path == SW_PATH:
-            mode, ranges, _ = scenes.parse_schedule(raw)
+            mode, ranges = parse_schedule(raw)
             if mode == "disable" and self.schedule != "disable":
                 self.fixed_scene = self.hour_scene
             self.schedule, self.ranges = mode, ranges
@@ -958,201 +371,402 @@ class TestVerifyJournal(unittest.TestCase):
         self.assertEqual(cam.schedule, "month")
 
 
-class TestEngineScenes(TestEngine):
-    """Mismo motor, camara con horario de escenas activo."""
+def color_jpeg(w=200, h=120, gray=False):
+    """Foto completa: en color (dia) o sin color (noche con IR)."""
+    im = Image.new("RGB", (w, h), (110, 110, 110) if gray else (180, 110, 60))
+    b = io.BytesIO()
+    im.save(b, "JPEG")
+    return b.getvalue()
+
+
+class TestControl(unittest.TestCase):
     def setUp(self):
-        super().setUp()
+        self.rules = control.load_rules()
+
+    def rd(self, ok=True, mean=110, clip=0.0):
+        return {"format_ok": int(ok), "suspect": 0, "m": {"mean": mean, "clip_hi": clip} if mean else {}}
+
+    def test_rules_file_loads(self):
+        self.assertEqual(self.rules["base"], {"dia": "normal", "noche": "frontlight"})
+
+    def test_context_needs_confirmation(self):
+        t = control.ContextTracker()
+        self.assertEqual(t.observe("dia", 2), "dia")  # el primero se toma tal cual
+        self.assertEqual(t.observe("noche", 2), "dia")
+        self.assertEqual(t.observe("dia", 2), "dia")  # una sola medicion distinta no cambia
+        t.observe("noche", 2)
+        self.assertEqual(t.observe("noche", 2), "noche")
+        self.assertEqual(control.context_of({"scene_sat": 0.5}, self.rules), "noche")
+        self.assertEqual(control.context_of({"scene_sat": 20}, self.rules), "dia")
+
+    def test_assess(self):
+        self.assertEqual(control.assess([self.rd()] * 6, self.rules)[0], None)
+        self.assertEqual(control.assess([self.rd(mean=230, clip=0.3)] * 6, self.rules)[0], "quemada")
+        self.assertEqual(control.assess([self.rd(mean=30)] * 6, self.rules)[0], "oscura")
+        self.assertEqual(control.assess([self.rd(mean=230)] * 3, self.rules)[0], None)  # pocas lecturas
+        prob, s = control.assess([self.rd(ok=False, mean=None)] * 9 + [self.rd()] * 3, self.rules)
+        self.assertEqual((prob, s["ok"], s["n"]), ("sin_lectura", 3, 12))
+
+    def test_judge(self):
+        b = control.summary([self.rd(mean=230, clip=0.3)] * 6, self.rules, "quemada")
+        good = control.summary([self.rd()] * 8, self.rules, "quemada")
+        same = control.summary([self.rd(mean=230, clip=0.3)] * 8, self.rules, "quemada")
+        worse = control.summary([self.rd(ok=False, mean=None)] * 8, self.rules, "quemada")
+        self.assertEqual(control.judge("quemada", b, good, self.rules)[0], "kept")
+        self.assertEqual(control.judge("quemada", b, same, self.rules)[0], "reverted")
+        self.assertEqual(control.judge("quemada", b, worse, self.rules)[0], "reverted")
+        few = control.summary([self.rd()] * 3, self.rules, "quemada")
+        self.assertEqual(control.judge("quemada", b, few, self.rules)[0], "wait")
+        self.assertEqual(control.judge("quemada", b, few, self.rules, waited_min=999)[0], "reverted")
+        # exploracion: solo se conserva si lee claramente mejor
+        b = control.summary([self.rd(ok=False, mean=None)] * 8 + [self.rd()] * 4, self.rules)
+        self.assertEqual(control.judge("manual", b, control.summary([self.rd()] * 10, self.rules), self.rules)[0], "kept")
+        mixed = control.summary(([self.rd(ok=False, mean=None)] * 2 + [self.rd()]) * 10, self.rules)
+        self.assertEqual(control.judge("manual", b, mixed, self.rules)[0], "reverted")  # inconcluso
+
+    def test_oscillation(self):
+        self.assertTrue(control.oscillating(["quemada", "oscura"], "quemada"))
+        self.assertFalse(control.oscillating(["quemada", "quemada"], "quemada"))
+
+
+class TestAuto(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.cfg_path = os.path.join(self.tmp, "c.yaml")
+        with open(self.cfg_path, "w") as f:
+            f.write("global:\n  data_dir: data\ncameras:\n  - id: cam1\n    location: Entrada\n"
+                    "    operating_mode: auto\n    allowed_parameters: all_verified\n    limits:\n"
+                    "      exposure_time: {minimum: 0.00001, maximum: 0.004, stabilization_seconds: 0}\n")
+        self.s = C.load(self.cfg_path)
+        self.cam = self.s.cameras[0]
+        d = os.path.join(self.s.data_dir, "cam1")
+        os.makedirs(d)
         params = scene_params()
-        for v in params.values():
-            v["write_verified"] = True
-        with open(os.path.join(self.s.data_dir, "cam1", "verified_params.json"), "w") as f:
+        for p in params.values():
+            p["write_verified"] = True
+        with open(os.path.join(d, "verified_params.json"), "w") as f:
             json.dump(params, f)
-        self.params = params
+        self.store = Store(os.path.join(self.s.data_dir, "tuner.db"))
         self.fake = FakeSceneCamera()
-        self.orig_images = dict(self.fake.images)
-        self.ag = Agent(self.s, self.cam, self.store, self.fake, lambda m: None)
+        self.orig = dict(self.fake.images)
+        self.rules = control.load_rules()
+        self.rules["frenos"].update(estabilizacion_s=0, espera_min=0)
+        self.logs = []
+        self.ag = Agent(self.s, self.cam, self.store, self.fake, self.logs.append, self.rules)
+        self._real = (time.sleep, engine.WARMUP_MIN_S)
+        engine.WARMUP_MIN_S = 0
+        for m in (scenes, backups, engine, discovery):
+            m.time.sleep = lambda s: None
 
-    def test_schedule_values_camera_managed(self):
-        cur = self.ag.read_current(force=True)
-        self.assertEqual(cur["displayParamSwitch:mode"], "month")
-        self.assertIsNone(cur["image:Gain/GainLevel"])
-        h = self.ag.current_hash
-        self.fake.hour_scene = "normal"  # la camara cambia de escena sola
-        self.ag.read_current(force=True)
-        self.assertEqual(self.ag.current_hash, h)
+    def tearDown(self):
+        time.sleep, engine.WARMUP_MIN_S = self._real
 
-    def test_experiment_disables_then_revert_reenables(self):
-        exp = self.start_experiment()
-        self.assertEqual(self.fake.schedule, "disable")
-        self.assertIsNotNone(self.ag.state("scene_pin"))
-        self.fake.hour_scene = "normal"  # pasa la hora: no debe afectar la escena fijada
-        self.feed(12, lambda i: False)
+    def see(self, ctx, n=2):
+        self.ag.ctx_obs += [ctx] * n
+        self.ag.last_ctx_ts = time.time()
+
+    def start(self, ctx="dia"):
+        self.ag.read_current()
+        self.ag.turn_on()
+        self.see(ctx)
         self.ag.tick()
-        self.assertEqual(self.store.one("select status from experiments where id=?", exp["id"])["status"],
-                         "reverted")
-        self.assertEqual(self.fake.schedule, "month")
-        self.assertIsNone(self.ag.state("scene_pin"))
-        self.assertEqual(self.fake.images, self.orig_images)
 
-    def test_session_expiry_restores_initial(self):
-        self.start_experiment()
-        self.store.x("update sessions set ends_ts=? where id=?", time.time() - 1, self.sid)
+    def reads(self, n, ok=True, mean=110, clip=0.0, ctx="dia"):
+        for _ in range(n):
+            m = {"mean": mean, "clip_hi": clip} if mean else {}
+            self.store.add_reading("cam1", time.time(), ctx, self.ag.current_hash, ok, ok, 0, m, "", None)
+
+    def shutter(self, scene="normal"):
+        return isapi.find(isapi.parse_xml(self.fake.images[scene])[0], ["Shutter", "ShutterLevel"]).text
+
+    def gain(self, scene="normal"):
+        return isapi.find(isapi.parse_xml(self.fake.images[scene])[0], ["Gain", "GainLevel"]).text
+
+    def steps(self):
+        return [dict(r) for r in self.store.q("select * from steps order by id")]
+
+    def test_on_applies_base_and_off_restores(self):
+        self.assertEqual(self.fake.schedule, "month")
+        self.start("dia")
+        self.assertEqual((self.fake.schedule, self.fake.scene()), ("disable", "normal"))
+        self.assertTrue(self.ag.auto_on())
+        self.assertIsNotNone(self.store.stable("cam1", "base:dia")[1])
+        self.assertEqual(self.ag.turn_off("test")[:22], "Modo continuo apagado.")
+        self.assertEqual(self.fake.schedule, "month")
+        self.assertEqual(self.fake.images, self.orig)
+        self.assertFalse(self.ag.auto_on())
+
+    def test_night_uses_frontlight_and_switches(self):
+        self.start("noche")
+        self.assertEqual(self.fake.scene(), "frontlight")
+        self.see("dia")
         self.ag.tick()
-        self.assertEqual(self.fake.schedule, "month")
-        self.assertEqual(self.fake.images, self.orig_images)
-
-    def test_revert_when_worse(self):
-        pass  # cubierto por test_experiment_disables_then_revert_reenables
-
-    def test_never_experiments_with_control(self):
-        exp = self.start_experiment()
-        self.assertNotIn(self.params[exp["key"]]["role"], discovery.CONTROL_ROLES)
-
-
-
-WINDOWS = [("amanecer", 300, 390), ("manana_temprano", 390, 510), ("manana", 510, 630),
-           ("mediodia", 630, 780), ("tarde", 780, 930), ("tarde_baja", 930, 1020),
-           ("atardecer", 1020, 1110), ("noche", 1110, 1260), ("madrugada", 1260, 300)]
-SCENES = ["normal", "backlight", "frontlight", "lowIllumination", "custom1", "custom2"]
-
-
-class TestScenePlan(unittest.TestCase):
-    def test_untuned_keeps_original(self):
-        p = scenes.build_plan(WINDOWS, {}, ORIG_RANGES, 4, SCENES)
-        self.assertEqual([(r["begin"], r["end"], r["scene"]) for r in p["ranges"]], ORIG_RANGES)
-        self.assertEqual(p["notes"], [])
-
-    def test_tuned_block_gets_free_scene_and_fits(self):
-        p = scenes.build_plan(WINDOWS, {"noche": "h1"}, ORIG_RANGES, 4, SCENES)
-        got = [(r["begin"], r["end"], r["scene"]) for r in p["ranges"]]
-        # 5 franjas -> 4: sin datos de transito se une la mas corta (16:00-18:30)
-        # a su vecina mas larga (normal) y queda anotado
-        self.assertEqual(got, [(0, 360, "frontlight"), (360, 1110, "normal"),
-                               (1110, 1260, "custom1"), (1260, 1440, "frontlight")])
-        self.assertEqual(len(p["notes"]), 1)
-
-    def test_traffic_decides_what_is_merged(self):
-        traffic = [0] * 1440
-        for m in range(1110, 1260):
-            traffic[m] = 5  # la noche tiene mucho transito: no debe perderse
-        p = scenes.build_plan(WINDOWS, {"noche": "h1"}, ORIG_RANGES, 4, SCENES, traffic)
-        noche = [r for r in p["ranges"] if r["begin"] <= 1110 < r["end"]][0]
-        self.assertEqual(noche["scene"], "custom1")
-
-    def test_schedule_doc_roundtrip(self):
-        raw = FakeSceneCamera()._doc(SW_PATH)
-        new = scenes.build_schedule_doc(raw, [(0, 300, "custom1"), (300, 1440, "normal")])
-        mode, ranges, same = scenes.parse_schedule(new)
-        self.assertEqual((mode, ranges, same), ("month", [(0, 300, "custom1"), (300, 1440, "normal")], True))
-        self.assertEqual(scenes.caps_limits(SW_FULL_CAPS)[0], 4)
-
-
-class TestSceneApply(TestEngineScenes):
-    def _tuned(self):
-        exp = self.start_experiment()
-        self.feed(30, lambda i: True)
+        self.assertEqual(self.fake.scene(), "normal")
+        self.see("noche", 1)  # una sola medicion no cambia de contexto
         self.ag.tick()
-        self.assertEqual(self.store.one("select status from experiments where id=?", exp["id"])["status"], "kept")
-        self.store.end_session("cam1", "finished")
-        return exp
+        self.assertEqual(self.fake.scene(), "normal")
 
-    def test_apply_and_revert(self):
-        from unittest import mock
-        exp = self._tuned()
-        with mock.patch.object(scenes.time, "sleep", lambda s: None):
-            self.ag.tick()  # sin prueba: vuelve al horario original y lee el horario
-            self.assertEqual(self.fake.schedule, "month")
-            self.assertEqual(self.fake.images, self.orig_images)
-            self.store.set_state("cam1", "scene_request", {"action": "apply", "at": 1})
-            self.ag.tick()
-            res = self.store.get_state("cam1", "scene_result")
-            self.assertTrue(res["ok"], res["text"])
-            self.assertEqual(self.fake.schedule, "month")
-            self.assertIn("custom1", [sc for _, _, sc in self.fake.ranges])
-            # custom1 = copia de la escena donde se probo + el valor ganador
-            root, _ = isapi.parse_xml(self.fake.images["custom1"])
-            self.assertEqual(isapi.find(root, self.params[exp["key"]]["selector"]).text, exp["new"])
-            self.assertEqual(self.fake.images["frontlight"], self.orig_images["frontlight"])
-            self.ag.tick()  # el motor no pelea con el horario aplicado
-            self.assertEqual(self.fake.schedule, "month")
-            self.store.set_state("cam1", "scene_request", {"action": "revert", "at": 2})
-            self.ag.tick()
-            res = self.store.get_state("cam1", "scene_result")
-            self.assertTrue(res["ok"], res["text"])
-        self.assertEqual(self.fake.ranges, ORIG_RANGES)
-        self.assertEqual(self.fake.schedule, "month")
-        for sc, doc in self.orig_images.items():
-            self.assertEqual(scenes._leaves(self.fake.images[sc]), scenes._leaves(doc), sc)
+    def test_good_plates_no_change(self):
+        self.start()
+        self.reads(12)
+        self.ag.tick()
+        self.assertEqual(self.steps(), [])
 
-    def test_manual_backup_restore(self):
-        from unittest import mock
-        from anpr_tuner import backups
-        self.store.end_session("cam1", "stopped")
-        with mock.patch.object(scenes.time, "sleep", lambda s: None):
-            bid = backups.create(self.ag)
-            self.assertEqual(self.fake.schedule, "month")
-            self.assertEqual(self.fake.images, self.orig_images)
-            self.assertEqual(len(backups.list_backups(self.ag.dir)[0]["scenes"]), 6)
-            # cambios que "no convencen": horario y dos escenas
-            self.fake.ranges = [(0, 1440, "custom1")]
-            self.fake.images["custom1"] = IMAGE_XML
-            self.fake.images["normal"] = IMAGE_XML.replace(b"<GainLevel>50", b"<GainLevel>10")
-            self.assertIn("restaurada", backups.restore(self.ag, bid))
-        self.assertEqual(self.fake.ranges, ORIG_RANGES)
-        self.assertEqual(self.fake.schedule, "month")
-        for sc, doc in self.orig_images.items():
-            self.assertEqual(scenes._leaves(self.fake.images[sc]), scenes._leaves(doc), sc)
+    def test_burned_plate_fixed_and_kept(self):
+        self.start()
+        self.reads(6, mean=230, clip=0.3)
+        self.ag.tick()
+        st = self.steps()
+        self.assertEqual((st[0]["problem"], st[0]["role"], st[0]["status"]), ("quemada", "exposure_time", "running"))
+        self.assertEqual(self.shutter(), "1/250")  # un paso mas rapido que 1/100
+        self.ag.tick()  # sin lecturas nuevas: espera
+        self.assertEqual(self.steps()[0]["status"], "running")
+        self.reads(8)
+        self.ag.tick()
+        self.assertEqual(self.steps()[0]["status"], "kept")
+        prof = self.store.stable("cam1", "ctx:dia")[1]
+        self.assertEqual(prof["image:Shutter/ShutterLevel"], "1/250")
+        self.assertEqual(self.store.stable("cam1", "base:dia")[1]["image:Shutter/ShutterLevel"], "1/100")
+        # los cambios quedaron en la escena del contexto, no en las otras
+        self.assertEqual(self.shutter("frontlight"), "1/100")
+
+    def test_reverts_and_tries_next_lever(self):
+        self.start()
+        self.reads(6, mean=230, clip=0.3)
+        self.ag.tick()
+        self.reads(8, mean=230, clip=0.3)  # sigue quemada
+        self.ag.tick()
+        self.assertEqual(self.steps()[0]["status"], "reverted")
+        self.assertEqual(self.shutter(), "1/100")
+        self.reads(6, mean=230, clip=0.3)
+        self.ag.tick()
+        st = self.steps()
+        self.assertEqual((st[1]["role"], st[1]["new_value"]), ("gain", "20"))  # obturador vetado: sigue ganancia
+        self.assertEqual(self.gain(), "20")
+
+    def test_reverts_when_reading_gets_worse(self):
+        self.start()
+        self.reads(6, mean=230, clip=0.3)
+        self.ag.tick()
+        self.reads(8, ok=False, mean=None)  # ya no se quema pero no se lee
+        self.ag.tick()
+        self.assertEqual(self.steps()[0]["status"], "reverted")
+        self.assertEqual(self.shutter(), "1/100")
+
+    def test_shutter_never_slower_than_limit(self):
+        self.fake.images["normal"] = self.fake.images["normal"].replace(b"1/100", b"1/250")
+        self.start()
+        self.reads(6, mean=30)  # oscura: pediria mas exposicion
+        self.ag.tick()
+        st = self.steps()[0]
+        self.assertEqual((st["problem"], st["role"]), ("oscura", "gain"))  # 1/100 pasa de 1/250: se salta
+        self.assertEqual(self.shutter(), "1/250")
+        self.assertIsNotNone(self.ag.valid_value("image:Shutter/ShutterLevel", "1/50"))
+
+    def test_max_changes_per_hour(self):
+        self.rules["frenos"]["max_hora"] = 1
+        self.start()
+        self.reads(6, mean=230, clip=0.3)
+        self.ag.tick()
+        self.reads(8, mean=230, clip=0.3)
+        self.ag.tick()
+        self.reads(6, mean=230, clip=0.3)
+        self.ag.tick()
+        self.assertEqual(len(self.steps()), 1)
+
+    def test_context_change_reverts_pending_step(self):
+        self.start()
+        self.reads(6, mean=230, clip=0.3)
+        self.ag.tick()
+        self.assertEqual(self.shutter(), "1/250")
+        self.see("noche")
+        self.ag.tick()
+        self.assertEqual(self.steps()[0]["status"], "reverted")
+        self.assertEqual((self.shutter("normal"), self.fake.scene()), ("1/100", "frontlight"))
+
+    def test_shutdown_restores_and_restart_reapplies(self):
+        self.start()
+        self.reads(6, mean=230, clip=0.3)
+        self.ag.tick()
+        self.reads(8)
+        self.ag.tick()
+        self.ag.shutdown()
+        self.assertEqual((self.fake.schedule, self.fake.images), ("month", self.orig))
+        self.assertTrue(self.ag.auto_on())  # sigue encendido para el proximo arranque
+        ag2 = Agent(self.s, self.cam, self.store, self.fake, self.logs.append, self.rules)
+        ag2.ctx_obs, ag2.last_ctx_ts = ["dia"], time.time()
+        ag2.tick()
+        self.assertEqual((self.fake.schedule, self.fake.scene(), self.shutter()), ("disable", "normal", "1/250"))
+
+    def test_communication_error_suspends_and_restores(self):
+        self.start()
+        self.reads(6, mean=230, clip=0.3)
+        real = self.fake.write_value
+        calls = {"n": 0}
+
+        def flaky(path, selector, value):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise isapi.IsapiError("PUT -> timeout")
+            return real(path, selector, value)
+        self.fake.write_value = flaky
+        self.ag.tick()
+        self.assertEqual(self.ag.mode(), "suspended")
+        self.assertEqual((self.fake.schedule, self.fake.images), ("month", self.orig))
+        n = len(self.fake.puts)
+        self.ag.tick()  # suspendido: no toca nada
+        self.assertEqual(len(self.fake.puts), n)
+
+    def test_agent_try_value(self):
+        self.start()
         with self.assertRaises(scenes.SceneError):
-            backups.restore(self.ag, "../../x")
-        backups.delete(self.ag.dir, bid)
-        self.assertEqual(backups.list_backups(self.ag.dir), [])
-        for bad in ("../../x", bid, ""):
-            with self.assertRaises(scenes.SceneError):
-                backups.delete(self.ag.dir, bad)
-
-    def test_request_pending_until_done(self):
-        from unittest import mock
-        from anpr_tuner import backups
-        self.store.end_session("cam1", "stopped")
-        seen = {}
-        real = backups.create
-        def spy(ag, note=""):
-            seen["pending"] = self.store.get_state("cam1", "backup_request")
-            return real(ag, note)
-        with mock.patch.object(scenes.time, "sleep", lambda s: None), \
-                mock.patch.object(backups, "create", spy):
-            self.store.set_state("cam1", "backup_request", {"action": "create", "at": 1})
-            self.ag.tick()
-        self.assertTrue(seen["pending"]["running"])        # en curso mientras trabaja
-        self.assertIsNone(self.store.get_state("cam1", "backup_request"))
-        self.assertTrue(self.store.get_state("cam1", "backup_result")["ok"])
-        # reinicio a mitad de un pedido: no se reintenta, queda como interrumpido
-        self.store.set_state("cam1", "backup_request", {"action": "create", "at": 2, "running": True})
+            self.ag.try_value("gain", "60")  # sin lecturas no hay contra que comparar
+        self.reads(4, ok=False, mean=None)
+        self.reads(4)
+        with self.assertRaises(scenes.SceneError):
+            self.ag.try_value("exposure_time", "1/50")  # fuera del limite
+        self.ag.try_value("gain", "60")
+        self.assertEqual(self.gain(), "60")
+        self.reads(10)
         self.ag.tick()
-        self.assertIsNone(self.store.get_state("cam1", "backup_request"))
-        self.assertIn("interrumpió", self.store.get_state("cam1", "backup_result")["text"])
+        st = self.steps()[0]
+        self.assertEqual((st["actor"], st["problem"], st["status"]), ("agente", "manual", "kept"))
 
-    def test_backup_refused_during_session(self):
-        from anpr_tuner import backups
+    def test_general_brake_returns_to_base(self):
+        self.rules["frenos"].update(muestra_tasa=10)
+        self.start()
+        self.reads(10)  # con la base se lee bien
+        self.reads(6, mean=230, clip=0.3)
+        self.ag.tick()
+        self.reads(8)
+        self.ag.tick()
+        self.assertEqual(self.steps()[0]["status"], "kept")
+        self.reads(10, ok=False, mean=None)  # con el perfil ajustado deja de leer
+        self.ag.tick()
+        self.assertEqual(self.steps()[-1]["problem"], "freno")
+        self.ag.tick()
+        self.assertEqual(self.shutter(), "1/100")
+        self.assertGreater(self.ag.auto()["freeze_until"], time.time())
+
+    def test_manual_backup_refused_while_on(self):
+        self.start()
         with self.assertRaises(scenes.SceneError):
             backups.create(self.ag)
 
-    def test_apply_refused_during_session(self):
-        self.start_experiment()
-        self.store.set_state("cam1", "scene_request", {"action": "apply", "at": 1})
-        self.ag.tick()
-        res = self.store.get_state("cam1", "scene_result")
-        self.assertFalse(res["ok"])
+    def event(self, plate, gray=False):
+        return {"received_ts": time.time(), "plate": plate, "confidence": 97, "direction": "forward",
+                "lane": "1", "event_type": "anpr", "plate_type": "", "vehicle_rect": None, "pictures": [],
+                "images": {"licensePlatePicture.jpg": jpeg(140, 40), "detectionPicture.jpg": color_jpeg(gray=gray)}}
 
-    def test_panel_card(self):
-        from anpr_tuner import report
-        self._tuned()
-        from unittest import mock
-        with mock.patch.object(scenes.time, "sleep", lambda s: None):
-            self.ag.tick()
-        page = report.render(self.store, [(self.cam, self.params, {"connected": True})], "todo")
-        self.assertIn("Horario de la cámara", page)
-        self.assertIn("Aplicar horario en la cámara", page)
+    def test_no_plate_text_or_photo_on_disk(self):
+        self.at("XYZ987", 1000)
+        self.at("", 2000)
+        rows = self.store.readings("cam1")
+        self.assertEqual([(r["read"], r["format_ok"], r["ctx"]) for r in rows], [(1, 1, "dia"), (0, 0, "dia")])
+        self.assertIn("mean", rows[0]["m"])
+        self.store.db.execute("pragma wal_checkpoint(truncate)")
+        for root, _, files in os.walk(self.tmp):
+            for fn in files:
+                self.assertFalse(fn.lower().endswith((".jpg", ".jpeg")), fn)
+                with open(os.path.join(root, fn), "rb") as f:
+                    self.assertNotIn(b"XYZ987", f.read(), fn)
+
+    def at(self, plate, ts):
+        ev = self.event(plate)
+        ev["received_ts"] = ts
+        self.ag.on_event(ev)
+
+    def test_near_miss_of_frequent_plate_is_suspect(self):
+        for i in range(4):
+            self.at("CCO385", 1000 + i * 600)
+        self.at("CCQ385", 9000)
+        rows = self.store.readings("cam1")
+        self.assertEqual([r["suspect"] for r in rows], [0, 0, 0, 0, 1])
+        self.assertFalse(control.good(rows[-1]))
+
+    def test_one_reading_per_vehicle_pass(self):
+        # la camara manda un evento por segundo mientras ve el mismo carro
+        self.at("", 1000)
+        self.at("ABC123", 1001)   # la misma pasada, ahora leida: cuenta como leida
+        self.at("ABC123", 1002)
+        self.at("ABC123", 1005)
+        self.at("DEF456", 1006)   # otra placa: otro vehiculo
+        self.at("", 1100)         # mucho despues: otra pasada, sin leer
+        rows = self.store.readings("cam1")
+        self.assertEqual([(r["read"], r["format_ok"]) for r in rows], [(1, 1), (1, 1), (0, 0)])
+        old = [(2000 + i, 1) for i in range(5)] + [(2100, 0), (2101, 1), (2300, 0)]
+        for ts, ok in old:
+            self.store.add_reading("cam2", ts, "dia", "h", ok, ok, 0, {}, "", None)
+        self.assertEqual(self.store.dedupe("cam2", 8), 5)
+        self.assertEqual([r["format_ok"] for r in self.store.readings("cam2")], [1, 1, 0])
+
+    def test_night_event_sets_context(self):
+        self.ag.on_event(self.event("ABC123", gray=True))
+        self.assertEqual(self.store.readings("cam1")[0]["ctx"], "noche")
+
+    def test_requests_from_panel(self):
+        self.ag.read_current()
+        self.store.set_state("cam1", "auto_request", {"action": "on", "at": 1})
+        self.see("dia")
+        self.ag.tick()
+        self.assertTrue(self.ag.auto_on())
+        self.assertTrue(self.store.get_state("cam1", "auto_result")["ok"])
+        self.store.set_state("cam1", "auto_request", {"action": "off", "at": 2})
+        self.ag.tick()
+        self.assertFalse(self.ag.auto_on())
+        self.assertEqual(self.fake.images, self.orig)
+
+    def test_panel_and_http(self):
+        import threading
+        import urllib.error
+        import urllib.request
+        import tuner
+        self.start()
+        self.reads(6, mean=230, clip=0.3)
+        self.ag.tick()
+        env = os.path.join(self.tmp, ".env")
+        C.write_env(env, {"CAM_CAM1_HOST": "10.0.0.9", "CAM_CAM1_USER": "admin", "CAM_CAM1_PASS": "secreta123"})
+        e = C.read_env(env)
+        e["__path__"] = env
+        srv = tuner.start_panel(self.s, e, self.store, [self.cam], "127.0.0.1", 0, [self.ag])
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        try:
+            page = urllib.request.urlopen(base + "/").read().decode()
+            self.assertIn("Apagar modo continuo", page)
+            self.assertIn("Bitácora de cambios", page)
+            self.assertIn("Placa quemada", page)
+            self.assertNotIn("secreta123", page)
+
+            def post(path, headers=None):
+                req = urllib.request.Request(base + path, data=b"", method="POST", headers=headers or {})
+                try:
+                    return urllib.request.urlopen(req).status
+                except urllib.error.HTTPError as err:
+                    return err.code
+            H = {"X-Requested-With": "anpr-tuner"}
+            self.assertEqual(post("/api/auto/apagar?camara=cam1"), 403)  # sin cabecera
+            self.assertEqual(post("/api/auto/encender?camara=cam1", H), 409)  # ya encendido
+            self.assertEqual(post("/api/respaldo/crear?camara=cam1", H), 409)
+            self.assertEqual(post("/api/auto/apagar?camara=cam1", H), 200)
+            self.assertEqual(self.store.get_state("cam1", "auto_request")["action"], "off")
+            for bad in ("/tuner.db", "/cam1/verified_params.json", "/../.env", "/cam1/respaldos"):
+                with self.assertRaises(urllib.error.HTTPError):
+                    urllib.request.urlopen(base + bad)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_camera_text_roundtrip(self):
+        text = C.add_camera_text(self.cfg_path, "salida", "Salida")
+        cams = C.load_text(text, self.cfg_path).cameras
+        self.assertEqual([c.id for c in cams], ["cam1", "salida"])
+        self.assertEqual(cams[1].operating_mode, "auto")
+        C.write_camera_text(self.cfg_path, text)
+        self.assertEqual(C.load_text(C.rename_camera_text(self.cfg_path, "salida", "Portón"), self.cfg_path)
+                         .cameras[1].location, "Portón")
+        self.assertEqual([c.id for c in C.load_text(C.remove_camera_text(self.cfg_path, "salida"),
+                                                    self.cfg_path).cameras], ["cam1"])
 
 
 if __name__ == "__main__":
