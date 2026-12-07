@@ -15,6 +15,39 @@ from .engine import overview
 CTX_LABEL = {"dia": "Día", "noche": "Noche (infrarrojo)"}
 PROBLEM_LABEL = {"quemada": "Placa quemada", "oscura": "Placa oscura", "sin_lectura": "Lectura baja",
                  "manual": "Ajuste a mano", "freno": "Freno general"}
+VAL_LABEL = {"true": "Encendido", "false": "Apagado", "auto": "Automático", "manual": "Manual",
+             "AUTO": "Automático", "MANUAL": "Manual", "close": "Apagado", "open": "Encendido",
+             "day": "Día (color)", "night": "Noche (infrarrojo)", "schedule": "Por horario",
+             "eventTrigger": "Por evento", "videoAuto": "Automático por video", "irLight": "Infrarroja",
+             "general": "General", "advanced": "Avanzada", "outdoor": "Exterior", "indoor": "Interior",
+             "normal": "Normal (básica)", "backlight": "Contraluz", "frontlight": "Luz de frente",
+             "lowIllumination": "Poca luz", "custom1": "Personalizada 1", "custom2": "Personalizada 2",
+             "pIris-General": "P-Iris"}
+# Ajuste manual: grupos en el orden en que se suelen tocar; (titulo, roles, abierto)
+MANUAL_GROUPS = [
+    ("Escena y exposición", ["scene", "exposure_mode", "exposure_time", "gain", "iris_mode", "iris",
+                             "auto_iris_level"], True),
+    ("Luz infrarroja", ["supplement_light", "supplement_light_mode", "ir_brightness", "ir_brightness_low"], True),
+    ("Brillo y contraluz", ["brightness", "contrast", "wdr_level", "hlc", "hlc_level", "overexpose_suppress"], False),
+    ("Nitidez, ruido y color", ["sharpness", "dnr_mode", "dnr_level", "dehaze", "dehaze_level", "saturation",
+                                "gray_scale"], False),
+    ("Cambio día / noche", ["day_night", "day_night_sensitivity", "day_night_delay"], False),
+]
+ROLE_HELP = {
+    "scene": "Juego completo de ajustes de la cámara. Cada escena guarda los suyos.",
+    "exposure_time": "Más rápido: menos luz y placa menos movida. Tope 1/250 por la velocidad en la aguja.",
+    "gain": "Amplifica la señal: aclara la imagen pero agrega ruido.",
+    "exposure_mode": "En automático la cámara decide obturador y ganancia dentro de sus límites.",
+    "supplement_light_mode": "En manual se puede fijar el brillo del infrarrojo.",
+    "ir_brightness": "Haz alto (lejos). Bajarlo si la placa sale quemada de noche.",
+    "ir_brightness_low": "Haz bajo (cerca).",
+    "brightness": "Brillo general de la imagen.",
+    "wdr_level": "Compensa zonas muy claras y muy oscuras en la misma imagen.",
+    "hlc": "Atenúa luces fuertes, como los faros.",
+    "overexpose_suppress": "Evita que el infrarrojo queme lo que está cerca.",
+    "dnr_level": "Más alto: menos ruido, pero bordes menos nítidos.",
+    "day_night": "Cuándo pasa la cámara de color a infrarrojo.",
+}
 ROLE_LABEL = {
     "zoom": "Zoom", "focus": "Enfoque", "focus_mode": "Modo de enfoque",
     "exposure_time": "Exposición (obturador)", "exposure_mode": "Modo de exposición",
@@ -141,8 +174,48 @@ button:disabled{opacity:.5;cursor:default}
 .plate .p-num{font-size:12px;color:var(--mut);margin-top:3px;font-variant-numeric:tabular-nums}
 .plate .up{color:var(--ok)}.plate .down{color:var(--err)}
 .plate .p-chg{font-size:11.5px;font-weight:600;color:var(--pri);margin-top:3px}
-.manual input,.manual select{min-height:38px;padding:0 10px;border:1px solid var(--line-2);border-radius:10px;font:500 14px var(--sans);max-width:170px;background:#fff}
-.manual button{min-height:38px;padding:0 14px;font-size:13.5px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:14px;margin-bottom:14px;align-items:start}
+.grid2>.card{margin:0}
+.card.now{border-color:#c7dbf3;box-shadow:0 0 0 3px var(--pri-50)}
+.head{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.head h2{line-height:1.3}
+.stat{display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid var(--line);font-size:13.5px}
+.stat:last-of-type{border-bottom:0}
+.stat b{font-size:15px;color:var(--ink)}
+details.fold>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:10px;user-select:none}
+details.fold>summary::-webkit-details-marker{display:none}
+details.fold>summary::after{content:"";margin-left:auto;width:9px;height:9px;border-right:2px solid var(--mut);border-bottom:2px solid var(--mut);transform:rotate(45deg);transition:transform .15s;flex:none}
+details.fold[open]>summary::after{transform:rotate(-135deg)}
+details.fold>summary:focus-visible{outline:none;box-shadow:0 0 0 3px var(--ring);border-radius:8px}
+details.fold>summary .s-sub{font-size:12.5px;color:var(--mut);font-weight:500}
+details.sub{border-top:1px solid var(--line);margin-top:14px;padding-top:12px}
+details.sub>summary{font-size:13.5px;font-weight:700;color:var(--ink)}
+details.sub>.inner{margin-top:12px}
+details.grp{border:1px solid var(--line);border-radius:12px;margin-top:12px;background:#fbfcfe}
+details.grp>summary{padding:13px 16px;font-size:14.5px;font-weight:700;color:var(--ink)}
+details.grp>.inner{padding:0 16px 6px;background:#fff;border-top:1px solid var(--line);border-radius:0 0 12px 12px}
+.ctl{display:grid;grid-template-columns:minmax(170px,1fr) minmax(220px,1.6fr) auto;gap:8px 18px;align-items:center;padding:13px 0;border-bottom:1px solid var(--line)}
+.ctl:last-child{border-bottom:0}
+.ctl .c-name{font-size:14px;font-weight:650;color:var(--ink)}
+.ctl .c-name small{display:block;font-size:12.5px;font-weight:400;color:var(--mut);margin-top:2px;line-height:1.4}
+.ctl .c-in{display:flex;align-items:center;gap:10px;min-width:0}
+.ctl input[type=range]{flex:1;min-width:90px;accent-color:var(--pri);height:28px}
+.ctl input[type=number]{width:78px;min-height:38px;padding:0 8px;border:1px solid var(--line-2);border-radius:10px;font:600 14px var(--mono);text-align:center;background:#fff}
+.ctl select{min-height:38px;padding:0 10px;border:1px solid var(--line-2);border-radius:10px;font:500 14px var(--sans);background:#fff;max-width:100%}
+.seg{display:inline-flex;flex-wrap:wrap;border:1px solid var(--line-2);border-radius:10px;overflow:hidden;background:#fff}
+.seg button{min-height:38px;padding:0 13px;border:0;border-right:1px solid var(--line-2);border-radius:0;background:#fff;color:var(--txt);font:500 13.5px var(--sans);box-shadow:none}
+.seg button:last-child{border-right:0}
+.seg button:hover{background:#f3f7fc}
+.seg button[aria-pressed=true]{background:var(--pri);color:#fff;font-weight:700}
+.ctl .c-act{display:flex;align-items:center;gap:8px;justify-content:flex-end;min-width:150px;visibility:hidden}
+.ctl.dirty .c-act{visibility:visible}
+.ctl.dirty{background:linear-gradient(90deg,var(--pri-50),transparent 60%);margin:0 -16px;padding-left:16px;padding-right:16px}
+.ctl .c-act button{min-height:38px;padding:0 14px;font-size:13.5px}
+.ctl .c-act .undo{background:#fff;color:var(--mut);border:1px solid var(--line-2);box-shadow:none}
+.ctl .c-diff{font:600 12.5px var(--mono);color:var(--pri);white-space:nowrap}
+.tbl-wrap.scroll{max-height:330px;overflow:auto}
+.tbl-wrap.scroll th{position:sticky;top:0;z-index:1}
+@media(max-width:760px){.ctl{grid-template-columns:1fr}.ctl .c-act{justify-content:flex-start;display:none}.ctl.dirty .c-act{display:flex}}
 .empty{color:var(--mut);font-size:13.5px;margin:14px 0 0}
 .note{background:var(--warn-bg);border:1px solid var(--warn-line);color:#5c3d00;border-radius:12px;padding:12px 14px;font-size:13.5px;margin-top:14px}
 .ok{color:var(--ok)}.bad{color:var(--err)}.warn{color:var(--warn)}
@@ -332,17 +405,70 @@ async function act(url, ask, okLabel){
   await modal({title: 'Sigue en curso', text: 'El pedido tarda más de lo normal. Revisa el panel en unos minutos.'});
   location.reload();
 }
-function setParam(cam, key, label, btn){
-  const v = btn.closest('tr').querySelector('[data-val]').value;
+function setParam(cam, key, label, shown, v){
   act('api/camara/ajustar?camara=' + encodeURIComponent(cam) + '&key=' + encodeURIComponent(key) +
       '&value=' + encodeURIComponent(v),
-      '¿Fijar ' + label + ' en ' + v + '? Queda en el perfil del contexto actual y en la bitácora.', 'Aplicar');
+      '¿Cambiar ' + label + ' a ' + shown + '? Se aplica ahora en la cámara y queda en la bitácora.', 'Aplicar');
 }
-// recarga periodica sin interrumpir un modal abierto ni un formulario a medio llenar
-setInterval(() => {
+// ----- ajuste manual: cada control marca su fila como "con cambios" y muestra antes -> despues
+function ctlShown(c, v){
+  const o = c.querySelector('[data-v="' + CSS.escape(v) + '"],option[value="' + CSS.escape(v) + '"]');
+  return o ? o.textContent.trim() : v;
+}
+function ctlSync(c, v){
+  const val = c.querySelector('[data-val]');
+  val.value = v;
+  c.querySelectorAll('input[type=range]').forEach(r => { r.value = v; });
+  c.querySelectorAll('.seg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === v));
+  const dirty = String(v) !== c.dataset.cur && String(v) !== '';
+  c.classList.toggle('dirty', dirty);
+  c.querySelector('.c-diff').textContent = dirty ? ctlShown(c, c.dataset.cur) + ' → ' + ctlShown(c, String(v)) : '';
+}
+document.addEventListener('input', e => {
+  const c = e.target.closest('.ctl');
+  if (c && e.target.matches('input[type=range],input[type=number],select')) ctlSync(c, e.target.value);
+});
+document.addEventListener('click', e => {
+  const c = e.target.closest('.ctl');
+  if (!c) return;
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.v !== undefined) return ctlSync(c, b.dataset.v);
+  if (b.classList.contains('undo')) return ctlSync(c, c.dataset.cur);
+  if (b.classList.contains('apply')) {
+    const v = c.querySelector('[data-val]').value;
+    setParam(c.dataset.cam, c.dataset.key, c.dataset.label, ctlShown(c, v), v);
+  }
+});
+// ----- secciones plegables: recuerdan si estaban abiertas
+function foldsApply(){
+  document.querySelectorAll('details[id]').forEach(d => {
+    const v = sessionStorage.getItem('fold:' + d.id);
+    if (v !== null) d.open = v === '1';
+  });
+}
+document.addEventListener('toggle', e => {
+  if (e.target.id) sessionStorage.setItem('fold:' + e.target.id, e.target.open ? '1' : '0');
+}, true);
+foldsApply();
+// ----- refresco sin recargar: no interrumpe un modal, un formulario ni un ajuste a medio hacer
+async function refresh(){
   const a = document.activeElement;
-  if (!document.getElementById('dlg').open && !(a && /INPUT|SELECT/.test(a.tagName))) location.reload();
-}, 30000);
+  if (document.getElementById('dlg').open || (a && /INPUT|SELECT/.test(a.tagName)) ||
+      document.querySelector('.ctl.dirty,form.rename:not([hidden])')) return;
+  try {
+    const r = await fetch(location.href, {headers: {'X-Refresh': '1'}});
+    if (!r.ok) return;
+    const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+    const neu = doc.querySelector('main.wrap');
+    if (!neu) return;
+    const y = scrollY;
+    document.querySelector('main.wrap').innerHTML = neu.innerHTML;
+    foldsApply();
+    scrollTo(0, y);
+  } catch (e) {}
+}
+setInterval(refresh, 15000);
 """
 
 
@@ -394,7 +520,7 @@ def steps_html(store, cam, params_meta, limit=40):
     if not rows:
         h.append("<p class=empty>Todavía no hubo cambios.</p></section>")
         return "".join(h)
-    h.append("<div class=tbl-wrap><table class=tbl><tr><th>Cuándo</th><th>Contexto</th><th>Motivo</th>"
+    h.append("<div class='tbl-wrap scroll'><table class=tbl><tr><th>Cuándo</th><th>Contexto</th><th>Motivo</th>"
              "<th>Cambio</th><th>Lectura antes → después</th><th>Resultado</th></tr>")
     for r in rows:
         b = json.loads(r["before"] or "{}")
@@ -458,36 +584,93 @@ def recent_html(cam, status):
     return "".join(h)
 
 
-def manual_html(cam, params_meta, profile, on):
-    """Ajuste manual: fijar un parametro verificado desde el panel."""
-    h = ["<section class='card manual'><h2>Ajuste manual</h2><p class=sub>Cambiar un parámetro de imagen a "
-         "mano. Se aplica en la cámara, queda en el perfil del contexto actual y en la bitácora. Las "
-         "reglas siguen activas: si después se lee peor, pueden volver a moverlo.</p>"]
-    if not on or not profile:
-        h.append("<p class=empty>Disponible con el modo continuo encendido (así la cámara queda "
-                 "respaldada antes de tocarla).</p></section>")
-        return "".join(h)
-    rows = []
-    for k in sorted(profile, key=lambda k: ROLE_LABEL.get(params_meta.get(k, {}).get("role"), "~" + k)):
-        p = params_meta.get(k) or {}
-        role = p.get("role")
-        if not role or role == "scene_schedule" or not p.get("write_verified"):
-            continue
-        cur = profile[k]
-        if p.get("type") == "enum":
-            ctl = "<select data-val>" + "".join(
-                f"<option{' selected' if str(o) == str(cur) else ''}>{esc(o)}</option>"
-                for o in p.get("options") or []) + "</select>"
+def _val_label(v, role=None):
+    v = str(v)
+    if role == "exposure_time" and "/" in v:
+        return v + " s"
+    return VAL_LABEL.get(v, v)
+
+
+def _fnum(v):
+    """Numero de la camara sin decimales sobrantes: 50.0 -> 50."""
+    try:
+        f = float(v)
+        return str(int(f)) if f == int(f) else str(f)
+    except (TypeError, ValueError):
+        return str(v)
+
+
+def _control(cam, k, p, cur):
+    """Fila de ajuste manual: nombre + ayuda, control segun el tipo, y Aplicar
+    (solo visible cuando el valor difiere del actual)."""
+    from fractions import Fraction
+    role = p["role"]
+    label = ROLE_LABEL.get(role, role)
+    lim = cam.limits.get(role)
+
+    def within(o):
+        if not lim:
+            return True
+        try:
+            return lim.minimum <= float(Fraction(str(o))) <= lim.maximum
+        except (ValueError, ZeroDivisionError):
+            return True
+    if p.get("type") == "enum":
+        opts = [str(o) for o in p.get("options") or [] if within(o) or str(o) == str(cur)]
+        if len(opts) <= 4:
+            ctl = ("<div class=seg role=group>" + "".join(
+                f"<button type=button data-v='{esc(o)}' aria-pressed={'true' if o == str(cur) else 'false'}>"
+                f"{esc(_val_label(o, role))}</button>" for o in opts)
+                + f"</div><input type=hidden data-val value='{esc(cur)}'>")
         else:
-            ctl = (f"<input data-val type=number step=any min='{esc(p.get('min'))}' max='{esc(p.get('max'))}' "
-                   f"value='{esc(cur)}' aria-label='{esc(ROLE_LABEL.get(role, role))}'>"
-                   f" <span class=t-sub>{esc(p.get('min'))} a {esc(p.get('max'))}</span>")
-        label = ROLE_LABEL.get(role, role)
-        rows.append(f"<tr><td>{esc(label)}</td><td class=mono>{esc(cur)}</td><td>{ctl}</td>"
-                    f"<td><button type=button data-act onclick=\"setParam('{esc(cam.id)}','{jsq(k)}',"
-                    f"'{jsq(label)}',this)\">Aplicar</button></td></tr>")
-    h.append("<div class=tbl-wrap><table class=tbl><tr><th>Parámetro</th><th>Ahora</th><th>Nuevo valor</th>"
-             "<th></th></tr>" + "".join(rows) + "</table></div></section>")
+            ctl = (f"<select data-val aria-label='{esc(label)}'>" + "".join(
+                f"<option value='{esc(o)}'{' selected' if o == str(cur) else ''}>{esc(_val_label(o, role))}</option>"
+                for o in opts) + "</select>")
+    else:
+        lo, hi = p.get("min"), p.get("max")
+        if lim:
+            lo, hi = max(lo, lim.minimum), min(hi, lim.maximum)
+        lo, hi, c = _fnum(lo), _fnum(hi), _fnum(cur)
+        ctl = (f"<input type=range min='{lo}' max='{hi}' step=1 value='{c}' aria-label='{esc(label)}'>"
+               f"<input type=number data-val min='{lo}' max='{hi}' step=1 value='{c}' "
+               f"aria-label='{esc(label)} (valor)'>")
+        cur = c
+    hlp = f"<small>{esc(ROLE_HELP[role])}</small>" if role in ROLE_HELP else ""
+    return (f"<div class=ctl data-cam='{esc(cam.id)}' data-key='{esc(k)}' data-cur='{esc(cur)}' "
+            f"data-label='{esc(label)}'><div class=c-name>{esc(label)}{hlp}</div><div class=c-in>{ctl}</div>"
+            f"<div class=c-act><span class=c-diff></span><button type=button class=undo>Deshacer</button>"
+            f"<button type=button class=apply data-act>Aplicar</button></div></div>")
+
+
+def manual_html(cam, params_meta, profile, on, ctx=None):
+    """Ajuste manual: controles agrupados para fijar un parametro verificado."""
+    where = f" Estás ajustando el perfil de <b>{esc(CTX_LABEL.get(ctx, ctx)).lower()}</b>." if ctx else ""
+    h = [f"<section class=card id=manual><h2>Ajuste manual</h2><p class=sub>Mueve un control y aparece "
+         f"<b>Aplicar</b>. El cambio va a la cámara en el momento, queda en la bitácora y en el perfil del "
+         f"contexto actual.{where} Las reglas siguen activas: si después se lee peor pueden volver a moverlo."
+         f"</p>"]
+    if not on or not profile:
+        h.append("<p class=empty>Disponible con el modo continuo encendido: así la cámara queda respaldada "
+                 "antes de tocarla.</p></section>")
+        return "".join(h)
+    by_role = {}
+    for k in profile:
+        p = params_meta.get(k) or {}
+        if p.get("role") and p["role"] != "scene_schedule" and p.get("write_verified"):
+            by_role[p["role"]] = (k, p)
+    groups = [(t, [r for r in roles if r in by_role], op) for t, roles, op in MANUAL_GROUPS]
+    used = {r for _, roles, _ in groups for r in roles}
+    rest = sorted((r for r in by_role if r not in used), key=lambda r: ROLE_LABEL.get(r, r))
+    groups.append(("Otros", rest, False))
+    for n, (title, roles, is_open) in enumerate(groups):
+        if not roles:
+            continue
+        rows = "".join(_control(cam, by_role[r][0], by_role[r][1], profile[by_role[r][0]]) for r in roles)
+        h.append(f"<details class='fold grp' id='g-{esc(cam.id)}-{n}'{' open' if is_open else ''}>"
+                 f"<summary>{esc(title)} <span class=s-sub>{len(roles)} "
+                 f"{'ajuste' if len(roles) == 1 else 'ajustes'}</span></summary>"
+                 f"<div class=inner>{rows}</div></details>")
+    h.append("</section>")
     return "".join(h)
 
 
@@ -551,8 +734,23 @@ def camera_html(store, cam, params_meta, status, rules):
     d = ov["steps_day"]
     h.append(f"<div style='margin-top:18px' class=row><div style='flex:1 1 360px'>"
              f"<div class=t-label>Modo continuo</div><div class=t-sub style='font-size:13.5px'>{state}</div>"
-             f"<div class=t-sub>Cambios en 24 h: {d['n']} (conservados {d['kept']}, revertidos {d['reverted']})</div>"
              f"</div>{btn}</div>")
+    kc = ov["contexts"].get(ctx if ctx in ov["contexts"] else "dia")
+    kname = CTX_LABEL.get(ctx if ctx in ov["contexts"] else "dia", "").lower()
+
+    def kpi(label, x, extra=""):
+        if x and x["n"]:
+            big, sub = pct(x["rate"]), f"{x['ok']} de {x['n']} vehículos"
+        else:
+            big, sub = "—", "sin lecturas todavía"
+        return (f"<div class=kpi><div class=t-label>{label}</div><div class=t-big>{big}</div>"
+                f"<div class=t-sub>{sub}{extra}</div></div>")
+    h.append("<div class=kpis style='margin-bottom:0'>"
+             + kpi(f"Leídas ahora ({kname}, últimas 20)", kc["last"])
+             + kpi("Leídas en 24 h", kc["day"])
+             + kpi("Con la escena base", kc["base"])
+             + f"<div class=kpi><div class=t-label>Cambios en 24 h</div><div class=t-big>{d['n']}</div>"
+               f"<div class=t-sub>{d['kept']} conservados · {d['reverted']} revertidos</div></div></div>")
     if res and time.time() - res["at"] < 86400:
         h.append(f"<p class='msg {'ok' if res['ok'] else 'bad'}'>{fmt_ts(res['at'])}: {esc(res['text'])}</p>")
     if verified == 0:
@@ -574,27 +772,38 @@ def camera_html(store, cam, params_meta, status, rules):
     h.append("</div>")
     h.append(recent_html(cam, status))
     h.append(steps_html(store, cam, params_meta))
-    # calidad y perfil por contexto
+    # calidad y perfil por contexto, lado a lado
+    h.append("<div class=grid2>")
     for c in ("dia", "noche"):
         x = ov["contexts"][c]
         _, base = store.stable(cam.id, "base:" + c)
-        cur = "<span class='chip ok'>Ahora</span>" if on and ctx == c else ""
-        h.append(f"<section class=card><div class=row><h2>{esc(CTX_LABEL[c])}</h2>{cur}</div>"
-                 f"<div class=tbl-wrap><table class=tbl><tr><th>Placas leídas</th><th></th></tr>"
-                 f"<tr><td>Últimas 20</td><td>{_quality(x['last'])}</td></tr>"
-                 f"<tr><td>Últimas 24 h</td><td>{_quality(x['day'])}</td></tr>"
-                 f"<tr><td>Con la escena base (14 días)</td><td>{_quality(x['base'])}</td></tr></table></div>")
+        now = on and ctx == c
+        cur = "<span class='chip ok'>Ahora</span>" if now else ""
+        h.append(f"<section class='card{' now' if now else ''}'><div class=head><h2>{esc(CTX_LABEL[c])}</h2>{cur}</div>"
+                 f"<div style='margin-top:12px'>"
+                 f"<div class=stat><span>Últimas 20 placas</span><span>{_quality(x['last'])}</span></div>"
+                 f"<div class=stat><span>Últimas 24 h</span><span>{_quality(x['day'])}</span></div>"
+                 f"<div class=stat><span>Con la escena base (14 días)</span><span>{_quality(x['base'])}</span></div>"
+                 f"</div>")
         if x["profile"]:
-            h.append("<h3>Ajustes de este contexto</h3><div class=tbl-wrap><table class=tbl>"
-                     "<tr><th>Parámetro</th><th>Valor</th></tr>"
-                     + _profile_rows(x["profile"], base, params_meta) + "</table></div>")
+            rows = _profile_rows(x["profile"], base, params_meta)
+            changed = rows.count("class='mono chg'")
+            note = (f"{changed} distinto{'s' if changed != 1 else ''} de la base" if changed
+                    else "igual que la base")
+            h.append(f"<details class='fold sub' id='p-{cid}-{c}'><summary>Ajustes de este contexto "
+                     f"<span class=s-sub>{note}</span></summary><div class=inner><div class=tbl-wrap>"
+                     f"<table class=tbl><tr><th>Parámetro</th><th>Valor</th></tr>{rows}</table></div></div></details>")
         else:
             h.append("<p class=empty>Todavía no se usó este contexto con el modo continuo.</p>")
         h.append("</section>")
-    h.append(manual_html(cam, params_meta, (ov["contexts"].get(ctx) or {}).get("profile") if ctx else None, on))
+    h.append("</div>")
+    h.append(manual_html(cam, params_meta, (ov["contexts"].get(ctx) or {}).get("profile") if ctx else None,
+                         on, ctx))
     # conexion
     pw_hint = "dejar vacío para usar la guardada" if status.get("has_pass") else ""
-    h.append(f"<section class=card><h2>Conexión con la cámara</h2>"
+    conn_open = " open" if not (status.get("connected") and status.get("has_pass")) else ""
+    h.append(f"<details class='card fold' id='cx-{cid}'{conn_open}><summary><h2>Conexión con la cámara</h2>"
+             f"<span class=s-sub>{esc(status.get('host') or 'sin configurar')}</span></summary>"
              f"<form class=start onsubmit=\"return connectCamera(event,'{cid}')\" autocomplete=off>"
              f"<p class=t-sub style='font-size:13.5px;margin:2px 0 14px'>Se prueba con una sola consulta antes "
              f"de guardar. Ojo: la cámara bloquea el usuario tras varios intentos fallidos.</p><div class=fields>"
@@ -605,7 +814,7 @@ def camera_html(store, cam, params_meta, status, rules):
              f"<div><label for='pw-{cid}'>Contraseña</label><input id='pw-{cid}' name=password type=password "
              f"placeholder='{pw_hint}' {'' if status.get('has_pass') else 'required'}></div>"
              f"<button type=submit data-act>Guardar y probar</button></div>"
-             f"<p class=msg role=status></p></form></section>")
+             f"<p class=msg role=status></p></form></details>")
     h.append(backups_html(store, cam, params_meta))
     return "".join(h)
 
@@ -622,10 +831,12 @@ def backups_html(store, cam, params_meta):
     pending = store.get_state(cam.id, "backup_request")
     res = store.get_state(cam.id, "backup_result")
     items = backups.list_backups(os.path.join(store.data_dir, cam.id))
-    h = ["<section class=card><div class=row><div><h2>Respaldos de la cámara</h2>"
-         "<p class=sub>Guarda el horario de escenas, los ajustes de las 6 escenas y el video. "
-         "El modo continuo crea uno al encenderse y vuelve a él al apagarse. Al crear uno, la cámara "
-         "pasa unos segundos por cada escena y vuelve a la suya.</p></div><span class=spacer></span>"]
+    h = [f"<details class='card fold' id='bk-{cid}'><summary><h2>Respaldos de la cámara</h2>"
+         f"<span class=s-sub>{len(items)} guardado{'s' if len(items) != 1 else ''}</span></summary>"
+         "<div class=row style='margin-top:14px'><p class=sub>Guarda el horario de escenas, los ajustes de "
+         "las 6 escenas y el video. El modo continuo crea uno al encenderse y vuelve a él al apagarse. Al "
+         "crear uno, la cámara pasa unos segundos por cada escena y vuelve a la suya.</p>"
+         "<span class=spacer></span>"]
     why = ("Primero hay que verificar los parámetros de la cámara." if not ready
            else "Apaga el modo continuo para crear o restaurar un respaldo: la cámara pasa por "
                 "todas sus escenas." if sess else "")
@@ -667,7 +878,7 @@ def backups_html(store, cam, params_meta):
     if res:
         cls = "ok" if res["ok"] else "bad"
         h.append(f"<p class='msg {cls}'>{fmt_ts(res['at'])}: {esc(res['text'])}</p>")
-    h.append("</section>")
+    h.append("</details>")
     return "".join(h)
 
 

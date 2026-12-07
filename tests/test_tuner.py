@@ -800,6 +800,9 @@ class TestAuto(unittest.TestCase):
             self.assertEqual(post("/api/respaldo/crear?camara=cam1", H), 409)
             self.assertIn("Últimas placas", page)
             self.assertIn("Ajuste manual", page)
+            self.assertIn("class=ctl data-cam='cam1'", page)   # controles del ajuste manual
+            self.assertIn("<details class='card fold'", page)  # conexion y respaldos plegables
+            self.assertIn("class='fold sub'", page)            # tabla de parametros plegable
             self.assertLess(page.index("Bitácora de cambios"), page.index("Ajustes de este contexto"))
             self.assertEqual(post("/api/camara/ajustar?camara=cam1&key=gain&value=30"), 403)
             self.assertEqual(post("/api/camara/ajustar?camara=cam1&key=gain", H), 400)
