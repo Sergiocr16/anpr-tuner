@@ -716,6 +716,13 @@ def print_overview(store, cam, rules):
         print(f"   paso {st['id']} en evaluacion [{st['ctx']}/{st['problem']}] {st['role']}: {st['old']} -> {st['new']}")
     d = ov["steps_day"]
     print(f"   pasos en 24 h: {d['n']} (conservados {d['kept']}, revertidos {d['reverted']})")
+    tipos = store.q("select json_extract(metrics, '$.vt') vt, count(*) n, sum(format_ok and not suspect) ok,"
+                    " max(ignored is not null and ignored like 'tipo %') ign from readings where camera=?"
+                    " and ts>=? and (ignored is null or ignored like 'tipo %') group by vt order by n desc",
+                    cam.id, time.time() - 86400)
+    if any(t["vt"] for t in tipos):
+        print("   tipos 24 h: " + ", ".join(f"{t['vt'] or 'sin tipo'} {t['ok']}/{t['n']}"
+                                          f"{' (no cuenta)' if t['ign'] else ''}" for t in tipos))
     fmt = lambda x: "sin datos" if not x["n"] else (
         f"{x['ok']}/{x['n']} = {x['rate']:.0%}, quemada {x['quemada']:.0%}, oscura {x['oscura']:.0%}, "
         f"brillo {x.get('mean', '-')}, contraste {x.get('contrast', '-')}")

@@ -281,6 +281,10 @@ class Agent:
         if not ok_lane:
             self.store.add_reading(self.cam.id, ts, suspect=False, ignored="otro carril", **row)
             return
+        # motos (y otros tipos configurados): de frente no tienen placa, no cuentan
+        if metrics.get("vt") and metrics["vt"] in (self.rules["medicion"].get("ignorar_vehiculos") or ()):
+            self.store.add_reading(self.cam.id, ts, suspect=False, ignored="tipo " + metrics["vt"], **row)
+            return
         # Una pasada = un vehiculo. La camara manda un evento por segundo
         # mientras lo ve: cuenta una sola vez, y como leida si alguna de sus
         # lecturas salio bien. A disco solo van numeros, nunca el texto.

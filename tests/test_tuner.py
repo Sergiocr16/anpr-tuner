@@ -733,6 +733,14 @@ class TestAuto(unittest.TestCase):
         r = self.store.q("select metrics from readings order by id desc limit 1")[0]
         m = json.loads(r["metrics"])
         self.assertEqual((m.get("vt"), m.get("w2"), m.get("w3")), ("twoWheelVehicle", "1", None))
+        # la moto queda ignorada: no cuenta para la tasa ni para el juicio
+        self.assertEqual(self.store.q("select ignored from readings order by id desc limit 1")[0]["ignored"],
+                         "tipo twoWheelVehicle")
+        n = len(self.store.readings("cam1", since=0))
+        self.ag._on_event({"received_ts": time.time() + 30, "images": {}, "pictures": [], "plate": "",
+                           "vehicle_rect": None, "confidence": None, "vehicle_type": "vehicle",
+                           "two_wheel": "", "three_wheel": ""})
+        self.assertEqual(len(self.store.readings("cam1", since=0)), n + 1)
 
     def test_manual_hold_blocks_rules_until_it_ends(self):
         self.start()
