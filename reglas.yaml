@@ -26,7 +26,9 @@ medicion:
   # moto lleva placa solo atras y de frente nunca se lee (2026-12-07). Los
   # valores son los del catalogo ISAPI de Hikvision; confirmar con
   # `tuner.py auto estado` (linea "tipos 24 h") que la camara los usa.
-  ignorar_vehiculos: [twoWheelVehicle, threeWheelVehicle]
+  # 2026-12-07 13:51, Entrada: la camara marco 3 pasadas "nonmotorVehicle"
+  # (0/3 leidas) y ninguna twoWheelVehicle: asi clasifica motos/bicicletas.
+  ignorar_vehiculos: [nonmotorVehicle, twoWheelVehicle, threeWheelVehicle]
   # Solo cuentan las lecturas donde se ve la placa (traen recorte): un
   # vehiculo sin placa detectada no dice si estaba quemada u oscura.
   # 2026-12-07, Salida de dia con escena normal: brillo 40-60 (con backlight
