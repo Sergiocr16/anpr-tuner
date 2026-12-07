@@ -180,6 +180,8 @@ section:has(>details.tool[open])>.plates,section:has(>details.tool[open])>.sub,s
 .plate .noimg{display:flex;align-items:center;justify-content:center;color:#9aa6b8;font-size:12px}
 .plate .p-top{display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:7px;font-size:12.5px;font-weight:700}
 .plate .p-ok{color:var(--ok)}.plate .p-bad{color:var(--err)}
+.plate .p-text{margin-top:7px;font:700 16px/1.2 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.06em;color:var(--ink);text-align:center;background:#f3f6fa;border:1px solid var(--line);border-radius:6px;padding:4px 6px}
+.plate .p-text.bad{color:var(--err)}
 .plate .p-num{font-size:12px;color:var(--mut);margin-top:3px;font-variant-numeric:tabular-nums}
 .plate .up{color:var(--ok)}.plate .down{color:var(--err)}
 .plate .p-chg{font-size:11.5px;font-weight:600;color:var(--pri);margin-top:3px}
@@ -807,7 +809,9 @@ def recent_html(cam, status, tool="", watch=""):
             nums.append("sin placa detectada")
         chg = ("<div class=p-chg>Primera con un ajuste nuevo</div>"
                if prev and prev.get("h") != r.get("h") else "")
-        items.append(f"<div class='plate{' first' if i == 0 else ''}'>{img}<div class=p-top>{state}"
+        text = (f"<div class='p-text{'' if r.get('good') else ' bad'}'>{esc(r['plate'])}</div>"
+                if r.get("plate") else "")
+        items.append(f"<div class='plate{' first' if i == 0 else ''}'>{img}{text}<div class=p-top>{state}"
                  f"<span class=t-sub style='margin:0'>{fmt_ts(r['ts'], False)}</span></div>"
                  f"<div class=p-num>{' · '.join(nums) or '—'}</div>{chg}</div>")
     # Con el ajuste manual abierto la tira va en una sola linea debajo de la

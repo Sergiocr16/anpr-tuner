@@ -67,11 +67,11 @@ usuario, nunca un experimento. **Nunca** activar el relé para probar.
 - **Ni placas ni fotos en disco.** De cada vehículo se guardan solo números
   (tabla `readings`) y el tipo de vehículo que reporta la cámara (`vt`, `w2`,
   `w3`: categoría, para separar motos). En memoria viven dos cosas: el texto de la placa 24 h
-  (para detectar lecturas a un carácter de otra) y las miniaturas de las
+  (para detectar lecturas a un carácter de otra) y las miniaturas con el texto leído de las
   últimas 8 pasadas (`Agent.recent`, tarjeta "Últimas placas" del panel; la
   nueva saca a la más vieja y se vacían al reiniciar). No agregar nada que
   escriba texto de placa, recortes, capturas ni eventos crudos. Nada sale a
-  servicios externos. El agente (Claude) no abre esas miniaturas.
+  servicios externos. El agente (Claude) no abre esas miniaturas ni ese texto.
 - **Credenciales solo en `.env`** (600, gitignoreado), nunca en logs, HTML,
   commits ni mensajes.
 - Código y comentarios en **español**, sin tildes en los comentarios de

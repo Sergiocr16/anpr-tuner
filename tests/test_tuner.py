@@ -696,8 +696,12 @@ class TestAuto(unittest.TestCase):
         self.assertTrue(rec[-2]["good"] and rec[-2]["plate_crop"])
         self.assertTrue(self.ag.thumb(rec[-2]["id"]).startswith(b"\xff\xd8"))
         self.assertIsNone(self.ag.thumb(rec[0]["id"] - 1))  # ya desplazada
-        for r in rec:  # numeros y miniatura, nunca el texto
-            self.assertNotIn("XYZ987", repr({k: v for k, v in r.items() if k != "jpeg"}))
+        # el texto vive solo en memoria (panel): nunca en la base ni en archivos
+        self.assertEqual(rec[-2]["plate"], "XYZ987")
+        for root, _, files in os.walk(self.tmp):
+            for fn in files:
+                with open(os.path.join(root, fn), "rb") as f:
+                    self.assertNotIn(b"XYZ987", f.read(), fn)
         for root, _, files in os.walk(self.tmp):
             for fn in files:
                 self.assertFalse(fn.lower().endswith((".jpg", ".jpeg")), fn)
@@ -743,6 +747,18 @@ class TestAuto(unittest.TestCase):
                            "vehicle_rect": None, "confidence": None, "vehicle_type": "vehicle",
                            "two_wheel": "", "three_wheel": ""})
         self.assertEqual(len(self.store.readings("cam1", since=0)), n + 1)
+
+    def test_recent_shows_plate_text_only_in_memory(self):
+        self.start()
+        self.ag._on_event({"received_ts": time.time(), "images": {}, "pictures": [], "plate": "ABC123",
+                           "vehicle_rect": None, "confidence": None, "vehicle_type": "",
+                           "two_wheel": "", "three_wheel": ""})
+        self.assertEqual(self.ag.recent[-1]["plate"], "ABC123")
+        rows = self.store.q("select * from readings")
+        self.assertFalse(any("ABC123" in json.dumps(dict(r)) for r in rows))  # nunca a disco
+        from anpr_tuner import report
+        html = report.recent_html(self.ag.cam, {"recent": [dict(self.ag.recent[-1], img=False)]})
+        self.assertIn("<div class='p-text'>ABC123</div>", html)
 
     def test_manual_hold_blocks_rules_until_it_ends(self):
         self.start()

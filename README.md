@@ -188,7 +188,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now anpr-tuner
 
 **No se guardan placas ni fotos en disco.** De cada vehículo quedan solo
 números (brillo, contraste, si se leyó) durante 14 días. En memoria, el panel
-muestra las miniaturas de las últimas 8 pasadas para ver si la imagen mejora:
+muestra las miniaturas y el texto leído de las últimas 8 pasadas para ver si la imagen mejora:
 cada vehículo nuevo saca al más viejo y al reiniciar se vacían. El texto de la
 placa se usa en memoria para detectar lecturas con un carácter equivocado y
 nunca se escribe. Nada se envía a servicios externos.

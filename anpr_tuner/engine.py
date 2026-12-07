@@ -303,19 +303,20 @@ class Agent:
             suspect = self._suspect(plate, ts) if new_text else False
             self.store.update_reading(p["id"], suspect=suspect, **row)
             p["good"] = not suspect
-            self._remember(p["id"], ts, p["good"], crop, scene, vr, row)
+            self._remember(p["id"], ts, p["good"], crop, scene, vr, row, plate)
             return
         suspect = bool(plate) and fmt and self._suspect(plate, ts)
         rid = self.store.add_reading(self.cam.id, ts, suspect=suspect, ignored=None, **row)
-        self._remember(rid, ts, fmt and not suspect, crop, scene, vr, row)
+        self._remember(rid, ts, fmt and not suspect, crop, scene, vr, row, plate)
         self.pass_ = {"id": rid, "last": ts, "plates": {plate} if plate else set(),
                       "good": fmt and not suspect}
 
-    def _remember(self, rid, ts, good, crop, scene, vr, row):
-        """Guarda la pasada en la lista en memoria del panel (sin texto de placa)."""
+    def _remember(self, rid, ts, good, crop, scene, vr, row, plate=""):
+        """Guarda la pasada en la lista en memoria del panel: miniatura y texto
+        leido de las ultimas RECENT_MAX pasadas. Solo memoria, nunca a disco."""
         img = quality.thumb(crop) if crop else (quality.thumb(scene, vr) if scene and vr else None)
         m = row["metrics"]
-        item = {"id": rid, "ts": ts, "good": bool(good), "plate_crop": bool(crop), "jpeg": img,
+        item = {"id": rid, "ts": ts, "good": bool(good), "plate_crop": bool(crop), "jpeg": img, "plate": plate or "",
                 "ctx": row["ctx"], "h": row["h"], "problem": control.classify({"m": m}, self.rules),
                 "mean": m.get("mean"), "contrast": m.get("contrast"), "clip_hi": m.get("clip_hi")}
         if self.recent and self.recent[-1]["id"] == rid:
