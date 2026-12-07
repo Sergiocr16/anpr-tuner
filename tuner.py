@@ -607,15 +607,16 @@ def start_panel(s, env, store, cams, bind, port, agents=None):
     def snapshot(cam_id, live=False):
         """Foto actual de la camara, reducida, solo en memoria. Cliente propio
         (no comparte sesion con el motor), reutilizado mientras no cambien las
-        credenciales. Normal: una consulta cada 3 s como mucho; "en vivo" (2
-        cuadros por segundo desde el panel): una cada 0.4 s y mas chica."""
+        credenciales. Normal: una consulta cada 3 s como mucho; "en vivo" (hasta
+        4 cuadros por segundo desde el panel): una cada 0.2 s y mas chica (672 px:
+        el JPEG se decodifica ya reducido a 1/4, ~80 ms en la Pi)."""
         from anpr_tuner import quality
         cam = next((c for c in cams if c.id == cam_id), None)
         if cam is None:
             return None
         with snap_lock:
             at, data, was_live = snaps.get(cam_id, (0, None, False))
-            if time.time() - at < (0.4 if live else 3) and (was_live == live or live):
+            if time.time() - at < (0.2 if live else 3) and (was_live == live or live):
                 return data
             data = None
             try:
@@ -625,7 +626,7 @@ def start_panel(s, env, store, cams, bind, port, agents=None):
                     snap_clients[cam_id] = (sig, client_for(s, e, cam))
                 r = snap_clients[cam_id][1].get(discovery.SNAPSHOT, timeout=(3, 8))
                 if r.status_code == 200 and r.content[:3] == b"\xff\xd8\xff":
-                    data = quality.thumb(r.content, width=960 if live else 1280)
+                    data = quality.thumb(r.content, width=672 if live else 1280)
             except Exception:
                 snap_clients.pop(cam_id, None)
             snaps[cam_id] = (time.time(), data, live)

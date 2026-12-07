@@ -846,6 +846,7 @@ class TestAuto(unittest.TestCase):
             self.assertEqual(post("/api/auto/encender?camara=cam1", H), 409)  # ya encendido
             self.assertEqual(post("/api/respaldo/crear?camara=cam1", H), 409)
             self.assertIn("Últimas placas", page)
+            self.assertIn("class='watch", page)  # que ve el control y por que actua o no
             self.assertIn("Ajuste manual", page)
             self.assertIn("class=ctl data-cam='cam1'", page)   # controles del ajuste manual
             self.assertIn("<details class='card fold'", page)  # conexion y respaldos plegables

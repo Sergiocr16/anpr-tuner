@@ -168,6 +168,8 @@ button:disabled{opacity:.5;cursor:default}
 .list li{padding:9px 0;border-bottom:1px solid var(--line);display:flex;gap:12px;justify-content:space-between}
 .list li:last-child{border-bottom:0}
 .plates{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-top:14px}
+.watch{margin-top:12px;padding:10px 14px;border-radius:12px;background:#f3f7fc;border:1px solid var(--line);font-size:13.5px;color:var(--txt)}
+.watch.warn{background:var(--warn-bg);border-color:var(--warn-line);color:#5c3d00}
 .plates.line{display:flex;overflow-x:auto;margin-top:8px;padding-bottom:6px;scroll-snap-type:x proximity}
 .plates.line .plate{flex:0 0 150px;scroll-snap-align:start}
 section:has(>details.tool[open])>.plates,section:has(>details.tool[open])>.sub{display:none}
@@ -503,7 +505,7 @@ document.addEventListener('click', e => {
 });
 // ----- imagen actual de la camara: solo se pide con el ajuste manual abierto
 const snapLast = {}, snapLive = {};
-const LIVE_MS = 500, LIVE_MAX = 120000;  // 2 cuadros por segundo, se apaga solo a los 2 minutos
+const LIVE_MS = 250, LIVE_MAX = 120000;  // hasta 4 cuadros por segundo, se apaga solo a los 2 minutos
 function snapPaint(url){
   const last = snapLast[url], until = snapLive[url] || 0, left = Math.max(0, until - Date.now());
   document.querySelectorAll('.snap[data-snap="' + url + '"]').forEach(b => {
@@ -690,13 +692,39 @@ def steps_html(store, cam, params_meta, limit=40):
     return "".join(h)
 
 
-def recent_html(cam, status, tool=""):
+def watch_html(store, cam, rules, on, step):
+    """Una linea: que esta viendo el control en las ultimas placas y que hara."""
+    if not on:
+        return ""
+    md = rules["medicion"]
+    need = -(-md["fraccion"] * md["ventana"] // 1)  # techo
+    rule = f"Actúa cuando {need:.0f} de las últimas {md['ventana']} placas visibles tienen el mismo problema."
+    if step:
+        return (f"<div class='watch warn'><b>Probando un cambio:</b> {esc(ROLE_LABEL.get(step['role'], step['role']))} "
+                f"{esc(step['old'])} → {esc(step['new'])}. Lo juzga con los próximos "
+                f"{rules['juicio']['lecturas']} vehículos y lo conserva o lo deshace.</div>")
+    w = store.get_state(cam.id, "watch")
+    if not w:
+        return f"<div class=watch><b>Control:</b> esperando lecturas con el ajuste actual. {rule}</div>"
+    seen = (f"De las últimas {w['seen']} placas visibles con el ajuste actual: {w['oscura']} oscuras, "
+            f"{w['quemada']} quemadas.")
+    if w.get("problem"):
+        return (f"<div class='watch warn'><b>Control:</b> {seen} Detectó "
+                f"<b>{esc(PROBLEM_LABEL.get(w['problem'], w['problem']).lower())}</b>, pero todavía no "
+                f"cambia nada: {esc(w.get('note'))}.</div>")
+    if w["seen"] < md["minimo"]:
+        return (f"<div class=watch><b>Control:</b> {seen} Necesita al menos {md['minimo']} para decidir. "
+                f"{rule}</div>")
+    return f"<div class=watch><b>Control:</b> {seen} No alcanza para cambiar nada. {rule}</div>"
+
+
+def recent_html(cam, status, tool="", watch=""):
     """Ultimas pasadas (miniatura en memoria + numeros), la mas nueva primero.
     Cada una se compara con la anterior para ver si la imagen mejora."""
     rec = status.get("recent") or []
     h = ["<section class=card><h2>Últimas placas</h2><p class=sub>Las últimas pasadas, la más nueva primero. "
          "Solo se guardan estas, en memoria: cada vehículo nuevo saca al más viejo y al reiniciar se "
-         "vacía. Las flechas comparan con la pasada anterior.</p>"]
+         "vacía. Las flechas comparan con la pasada anterior.</p>", watch]
     if not rec:
         h.append("<p class=empty>Todavía no pasó ningún vehículo desde que arrancó el servicio.</p>"
                  + tool + "</section>")
@@ -810,7 +838,7 @@ def manual_html(cam, params_meta, profile, on, ctx=None):
          f"<div class=snap-bar><span class=t-sub data-snap-at></span>"
          f"<span class=snap-btns><button type=button data-snap-go>Actualizar imagen</button>"
          f"<button type=button data-snap-live>Ver en vivo</button></span></div></div>"
-         f"<p class=t-sub style='margin:8px 0 0'>Dos imágenes por segundo durante 2 minutos; después queda "
+         f"<p class=t-sub style='margin:8px 0 0'>Tres o cuatro imágenes por segundo durante 2 minutos; después queda "
          f"en pausa hasta tocar <b>Ver en vivo</b> otra vez. No se guarda nada.</p>"
          f"<!--placas-->"
          f"<details class='fold sub' id='mn-{cid}'><summary>Ajuste manual "
@@ -940,7 +968,8 @@ def camera_html(store, cam, params_meta, status, rules):
                      "revisar que esté en línea con la IP y los datos de acceso de abajo.</div>")
     h.append("</div>")
     h.append(recent_html(cam, status, manual_html(
-        cam, params_meta, (ov["contexts"].get(ctx) or {}).get("profile") if ctx else None, on, ctx)))
+        cam, params_meta, (ov["contexts"].get(ctx) or {}).get("profile") if ctx else None, on, ctx),
+        watch_html(store, cam, rules, on, ov["step"])))
     h.append(steps_html(store, cam, params_meta))
     # calidad y perfil por contexto, lado a lado
     h.append("<div class=grid2>")

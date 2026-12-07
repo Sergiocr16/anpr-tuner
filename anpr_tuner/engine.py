@@ -672,15 +672,16 @@ class Agent:
             return
         problem, summ = control.assess(rows, self.rules)
         if not problem:
-            return
+            return self._watch(ctx, rows, None, "")
         cid = self.cam.id
         last = self.store.one("select max(coalesce(ended_ts, ts)) t from steps where camera=?", cid)["t"] or 0
         if now - last < fr["espera_min"] * 60:
-            return
+            return self._watch(ctx, rows, problem, f"espera de {fr['espera_min']} min entre un cambio y el siguiente")
         # el tope es para los cambios del servicio: los ajustes a mano no lo gastan
         cnt = lambda secs: self.store.one("select count(*) c from steps where camera=? and ts>=?"
                                           " and actor!='manual'", cid, now - secs)["c"]
         if cnt(3600) >= fr["max_hora"] or cnt(86400) >= fr["max_dia"]:
+            self._watch(ctx, rows, problem, "tope de cambios por hora o por día alcanzado")
             return self._note("max", f"{problem}: tope de cambios por hora o por dia alcanzado; se espera")
         hist = [r["problem"] for r in self.store.q(
             "select problem from steps where camera=? and ctx=? and status='kept' and ts>=? order by ts",
@@ -700,9 +701,22 @@ class Agent:
                 vetoed.add((r["param"], r["new_value"]))
         choice = control.decide(ctx, problem, self.rules, self._lever, vetoed)
         if not choice:
+            self._watch(ctx, rows, problem, "ya se probaron todas las palancas permitidas y no sirvieron")
             return self._note("stuck:" + problem, f"{problem} en {ctx}: no queda palanca permitida sin veto")
         role, key, val = choice
         self._start_step(ctx, problem, role, key, val, summ, "regla")
+
+    def _watch(self, ctx, rows, problem, note):
+        """Deja a la vista del panel lo que el control esta viendo y por que no
+        actua (solo numeros). Se escribe solo cuando cambia."""
+        md = self.rules["medicion"]
+        win = [r for r in rows if control.measurable(r, self.rules)][-md["ventana"]:]
+        kinds = [control.classify(r, self.rules) for r in win]
+        w = {"ctx": ctx, "seen": len(win), "oscura": kinds.count("oscura"),
+             "quemada": kinds.count("quemada"), "problem": problem, "note": note}
+        old = self.state("watch") or {}
+        if {k: old.get(k) for k in w} != w:
+            self.set_state("watch", dict(w, at=time.time()))
 
     def _freeze(self, secs, why):
         self.set_state("auto", dict(self.auto(), freeze_until=time.time() + secs, freeze_reason=why))
