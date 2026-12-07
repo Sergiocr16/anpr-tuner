@@ -474,9 +474,22 @@ class PanelHandler(http.server.BaseHTTPRequestHandler):
                 return self._send(409, "Ya hay un pedido en curso")
             if not key or not value or len(key) > 200 or len(value) > 40:
                 return self._send(400, "Falta el parámetro o el valor")
+            from anpr_tuner.engine import HOLD_MINUTES
+            hold = (q.get("mantener") or ["0"])[0]
+            if not hold.isdigit() or int(hold) not in HOLD_MINUTES:
+                return self._send(400, "Tiempo para mantener el ajuste no válido")
             store.set_state(cam.id, "auto_request", {"action": "set", "key": key, "value": value,
-                                                     "at": time.time()})
-            log(f"[{cam.id}] pedido desde el panel: ajuste manual {key} = {value}")
+                                                     "hold": int(hold), "at": time.time()})
+            log(f"[{cam.id}] pedido desde el panel: ajuste manual {key} = {value} (mantener {hold} min)")
+            self.server.wake.set()
+            return self._send(200, "Pedido enviado")
+        if path == "/api/camara/liberar":
+            if not auto_on:
+                return self._send(409, "El modo continuo no está encendido")
+            if store.get_state(cam.id, "auto_request"):
+                return self._send(409, "Ya hay un pedido en curso")
+            store.set_state(cam.id, "auto_request", {"action": "release", "at": time.time()})
+            log(f"[{cam.id}] pedido desde el panel: liberar el ajuste manual")
             self.server.wake.set()
             return self._send(200, "Pedido enviado")
         if path in ("/api/auto/encender", "/api/auto/apagar"):

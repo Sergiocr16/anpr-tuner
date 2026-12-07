@@ -718,6 +718,20 @@ class TestAuto(unittest.TestCase):
         self.assertEqual((again["status"], again["param"], again["new_value"]),
                          ("running", first["param"], first["new_value"]))
 
+    def test_manual_hold_blocks_rules_until_it_ends(self):
+        self.start()
+        self.ag.set_value("gain", str(int(self.gain()) + 10), hold_min=30)
+        self.store.x("update steps set ts=ts-900, ended_ts=ended_ts-900")
+        n = len(self.steps())
+        self.reads(4, mean=230, clip=0.3)
+        self.ag.settle_until = 0
+        self.ag.tick()
+        self.assertEqual(len(self.steps()), n)  # fijado: el control no cambia nada
+        self.assertIn("vuelve a decidir", self.ag.release_hold())
+        self.ag.tick()
+        self.assertEqual(self.steps()[-1]["problem"], "quemada")
+        self.assertNotIn("hold_until", self.ag.auto())
+
     def test_manual_set_is_kept_and_logged(self):
         self.start()
         g0 = self.gain()
@@ -854,6 +868,7 @@ class TestAuto(unittest.TestCase):
             self.assertLess(page.index("Bitácora de cambios"), page.index("Ajustes de este contexto"))
             self.assertEqual(post("/api/camara/ajustar?camara=cam1&key=gain&value=30"), 403)
             self.assertEqual(post("/api/camara/ajustar?camara=cam1&key=gain", H), 400)
+            self.assertEqual(post("/api/camara/ajustar?camara=cam1&key=gain&value=30&mantener=45", H), 400)
             self.assertEqual(post("/api/camara/ajustar?camara=cam1&key=gain&value=30", H), 200)
             self.assertEqual(self.store.get_state("cam1", "auto_request")["action"], "set")
             self.store.set_state("cam1", "auto_request", None)
@@ -867,7 +882,8 @@ class TestAuto(unittest.TestCase):
             self.assertLess(page2.index("data-snap-live"), page2.index("class='plates line'"))
             self.assertLess(page2.index("class='plates line'"), page2.index("class=ctl "))
             # orden: Ver en vivo (imagen) -> placas -> Ajuste manual (controles)
-            self.assertLess(page2.index("<span class=btnlike>Ver en vivo</span>"), page2.index("Ajuste manual"))
+            self.assertLess(page2.index("<span class=btnlike>Ver en vivo y ajustar</span>"), page2.index("<h3>Ajuste manual"))
+            self.assertIn("data-hold", page2)  # tiempo para fijar el ajuste manual
             self.assertLess(page2.index("class='plates line'"), page2.index("id='mn-cam1'"))
             self.assertNotIn("<!--placas-->", page2)
             with self.assertRaises(urllib.error.HTTPError):

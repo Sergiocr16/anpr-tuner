@@ -33,7 +33,8 @@ from .store import config_hash  # noqa: F401  (lo usan backups y tests)
 
 DEFAULT_WINDOW = "__default__"  # config que dejo la ultima restauracion de un respaldo
 WARMUP_MIN_S = 20
-RECENT_MAX = 8                  # ultimas pasadas con miniatura, solo en memoria (panel)
+RECENT_MAX = 8
+HOLD_MINUTES = (0, 20, 30, 60, 120, 180)  # opciones del panel para fijar un ajuste manual                  # ultimas pasadas con miniatura, solo en memoria (panel)
 PLATE_MEMORY_S = 24 * 3600      # el texto de las placas solo vive en memoria este tiempo
 ENUM_ORDER = {"wdr": ["close", "auto", "open"]}
 MODE_ROLES = ("supplement_light_mode", "exposure_mode", "dnr_mode", "iris_mode")
@@ -533,7 +534,9 @@ class Agent:
             if req["action"] == "off":
                 return self.turn_off("apagado desde el panel o la consola")
             if req["action"] == "set":
-                return self.set_value(req["key"], req["value"])
+                return self.set_value(req["key"], req["value"], int(req.get("hold") or 0))
+            if req["action"] == "release":
+                return self.release_hold()
             return self.try_value(req["key"], req["value"])
         self._run_request("backup_request", "backup_result", backup)
         self._run_request("auto_request", "auto_result", auto)
@@ -665,6 +668,9 @@ class Agent:
         auto = self.auto()
         if now < auto.get("freeze_until", 0) or now < self.settle_until:
             return
+        # ajuste fijado a mano: en ese contexto el control no cambia nada (ni el freno general)
+        if now < auto.get("hold_until", 0) and auto.get("hold_ctx") == ctx:
+            return
         since = max(self.state("last_change_ts", 0) + fr["estabilizacion_s"],
                     now - self.rules["medicion"].get("vigencia_min", 120) * 60)
         rows = self.store.readings(self.cam.id, since=since, ctx=ctx, h=self.current_hash)
@@ -771,11 +777,12 @@ class Agent:
                          control.summary(rows, self.rules), "agente")
         return f"Cambio aplicado: {key} = {value}. Se conserva solo si se lee claramente mejor."
 
-    def set_value(self, key, value):
+    def set_value(self, key, value, hold_min=0):
         """Ajuste manual desde el panel: la persona decide, asi que no se
         juzga ni se revierte solo. Mismos limites que una regla; queda en la
-        bitacora y pasa al perfil del contexto actual. Las reglas siguen
-        activas despues (incluido el freno general)."""
+        bitacora y pasa al perfil del contexto actual. Con hold_min las reglas
+        no tocan ese contexto durante ese tiempo (auto.hold_until); despues
+        siguen activas (incluido el freno general)."""
         from . import scenes
         if not self.auto_on() or self.applied_ctx is None:
             raise scenes.SceneError("el modo continuo no está encendido o todavía no aplicó el perfil")
@@ -807,7 +814,20 @@ class Agent:
         self.set_state("last_change_ts", time.time())
         self.settle_until = time.time() + self._stab(role)
         self.log(f"AJUSTE MANUAL {sid} [{ctx}] {role}: {old} -> {value}")
-        return f"Listo: {role} = {value}. Queda en el perfil de este contexto."
+        hold = ""
+        if hold_min in HOLD_MINUTES and hold_min > 0:
+            self.set_state("auto", dict(self.auto(), hold_until=time.time() + hold_min * 60, hold_ctx=ctx))
+            self.log(f"ajuste manual fijado {hold_min} min: el control no cambia nada en {ctx} hasta entonces")
+            hold = f" El modo continuo no lo toca durante {hold_min} min."
+        return f"Listo: {role} = {value}. Queda en el perfil de este contexto.{hold}"
+
+    def release_hold(self):
+        auto = self.auto()
+        if time.time() >= auto.get("hold_until", 0):
+            return "No había ningún ajuste fijado."
+        self.set_state("auto", {k: v for k, v in auto.items() if k not in ("hold_until", "hold_ctx")})
+        self.log("ajuste manual liberado: el control vuelve a decidir")
+        return "Listo: el modo continuo vuelve a decidir."
 
     def _start_step(self, ctx, problem, role, key, val, before, actor):
         old = self.actual.get(key)

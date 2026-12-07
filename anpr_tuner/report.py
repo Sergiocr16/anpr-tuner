@@ -226,6 +226,20 @@ details.tool>summary .btnlike{display:inline-flex;align-items:center;min-height:
 details.tool>summary:hover .btnlike{background:var(--pri-50)}
 details.tool[open]>summary .btnlike{background:var(--pri);color:#fff}
 details.tool>.inner{margin-top:16px}
+.live{display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
+.live-main{min-width:0}
+.live-side{min-width:0}
+.live-side h3{margin:0 0 4px;font-size:16px;color:var(--ink)}
+.live-side .ctl{grid-template-columns:1fr;gap:8px}
+.live-side .ctl .c-act{justify-content:flex-start;display:none}
+.live-side .ctl.dirty .c-act{display:flex}
+.hold-pick{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:12px;font-size:13.5px;font-weight:700;color:var(--ink)}
+.hold-pick select{min-height:40px;flex:1 1 140px;max-width:220px;padding:0 10px;border:1px solid var(--line-2);border-radius:10px;background:#fff;font:inherit;font-weight:600;color:var(--ink)}
+.watch.hold{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+@media(min-width:1000px){
+.live{grid-template-columns:minmax(0,1fr) 400px;align-items:start}
+.live-side{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow-y:auto;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:#fbfcfe}
+}
 .snap{background:#0d1b2a;border-radius:12px;overflow:hidden}
 .snap img{display:block;width:100%;max-height:540px;object-fit:contain}
 .snap-msg{color:#9aa6b8;font-size:13.5px;padding:60px 16px;text-align:center}
@@ -468,10 +482,14 @@ async function act(url, ask, okLabel){
   await modal({title: 'Sigue en curso', text: 'El pedido tarda más de lo normal. Revisa el panel en unos minutos.'});
   location.reload();
 }
+function holdSel(){ return document.querySelector('[data-hold]'); }
 function setParam(cam, key, label, shown, v){
+  const hs = holdSel(), hold = hs ? hs.value : '0', holdTxt = hs ? hs.options[hs.selectedIndex].text : '';
   act('api/camara/ajustar?camara=' + encodeURIComponent(cam) + '&key=' + encodeURIComponent(key) +
-      '&value=' + encodeURIComponent(v),
-      '¿Cambiar ' + label + ' a ' + shown + '? Se aplica ahora en la cámara y queda en la bitácora.', 'Aplicar');
+      '&value=' + encodeURIComponent(v) + '&mantener=' + hold,
+      '¿Cambiar ' + label + ' a ' + shown + '? Se aplica ahora en la cámara y queda en la bitácora. ' +
+      (hold === '0' ? 'El modo continuo puede volver a moverlo.' : 'El modo continuo no lo toca durante ' + holdTxt + '.'),
+      'Aplicar');
 }
 // ----- ajuste manual: cada control marca su fila como "con cambios" y muestra antes -> despues
 function ctlShown(c, v){
@@ -486,6 +504,13 @@ function ctlSync(c, v){
   const dirty = String(v) !== c.dataset.cur && String(v) !== '';
   c.classList.toggle('dirty', dirty);
   c.querySelector('.c-diff').textContent = dirty ? ctlShown(c, c.dataset.cur) + ' → ' + ctlShown(c, String(v)) : '';
+}
+document.addEventListener('change', e => {  // el tiempo elegido se recuerda entre refrescos
+  if (e.target.matches('[data-hold]')) sessionStorage.setItem('hold', e.target.value);
+});
+function holdApply(){
+  const v = sessionStorage.getItem('hold');
+  if (v !== null) document.querySelectorAll('[data-hold]').forEach(x => { x.value = v; });
 }
 document.addEventListener('input', e => {
   const c = e.target.closest('.ctl');
@@ -586,6 +611,7 @@ document.addEventListener('toggle', e => {
 // servido bajo /admin/afinador/ de aditum-gate: enlace para volver a su admin
 if (location.pathname.startsWith('/admin/afinador')) document.getElementById('back').hidden = false;
 foldsApply();
+holdApply();
 snapLoad();
 // ----- refresco sin recargar: no interrumpe un modal, un formulario ni un ajuste a medio hacer
 async function refresh(){
@@ -692,10 +718,14 @@ def steps_html(store, cam, params_meta, limit=40):
     return "".join(h)
 
 
-def watch_html(store, cam, rules, on, step):
+def watch_html(store, cam, rules, on, step, auto=None, ctx=None):
     """Una linea: que esta viendo el control en las ultimas placas y que hara."""
     if not on:
         return ""
+    if auto and auto.get("hold_until", 0) > time.time() and auto.get("hold_ctx") == ctx and not step:
+        return (f"<div class='watch warn'><b>Ajuste manual fijado</b> hasta las "
+                f"{time.strftime('%H:%M', time.localtime(auto['hold_until']))}: el modo continuo no cambia "
+                f"nada hasta entonces y después sigue corrigiendo solo.</div>")
     md = rules["medicion"]
     need = -(-md["fraccion"] * md["ventana"] // 1)  # techo
     rule = f"Actúa cuando {need:.0f} de las últimas {md['ventana']} placas visibles tienen el mismo problema."
@@ -827,29 +857,43 @@ def _control(cam, k, p, cur):
             f"<button type=button class=apply data-act>Aplicar</button></div></div>")
 
 
-def manual_html(cam, params_meta, profile, on, ctx=None):
+HOLD_OPTIONS = ((0, "sin fijarlo"), (20, "20 minutos"), (30, "30 minutos"), (60, "1 hora"),
+                (120, "2 horas"), (180, "3 horas"))
+
+
+def manual_html(cam, params_meta, profile, on, ctx=None, hold=None):
     """Ajuste manual: controles agrupados para fijar un parametro verificado."""
     cid = esc(cam.id)
     where = f" Estás ajustando el perfil de <b>{esc(CTX_LABEL.get(ctx, ctx)).lower()}</b>." if ctx else ""
-    h = [f"<details class='fold tool' id='vv-{cid}'><summary><span class=btnlike>Ver en vivo</span>"
-         f"<span class=s-sub>imagen de la cámara, últimas placas y ajuste manual</span></summary>"
-         f"<div class=inner><div class=snap data-snap='api/captura?camara={cid}'>"
+    now = time.time()
+    held = hold and hold.get("hold_until", 0) > now and hold.get("hold_ctx") == ctx
+    opts = "".join(f"<option value={m}{' selected' if m == 30 else ''}>{t}</option>" for m, t in HOLD_OPTIONS)
+    h = [f"<details class='fold tool' id='vv-{cid}'><summary><span class=btnlike>Ver en vivo y ajustar</span>"
+         f"<span class=s-sub>imagen de la cámara, ajuste manual y últimas placas</span></summary>"
+         f"<div class='inner live'><div class=live-main><div class=snap data-snap='api/captura?camara={cid}'>"
          f"<img alt='Imagen actual de la cámara' hidden><div class=snap-msg>Cargando la imagen de la cámara…</div>"
          f"<div class=snap-bar><span class=t-sub data-snap-at></span>"
          f"<span class=snap-btns><button type=button data-snap-go>Actualizar imagen</button>"
          f"<button type=button data-snap-live>Ver en vivo</button></span></div></div>"
          f"<p class=t-sub style='margin:8px 0 0'>Tres o cuatro imágenes por segundo durante 2 minutos; después queda "
          f"en pausa hasta tocar <b>Ver en vivo</b> otra vez. No se guarda nada.</p>"
-         f"<!--placas-->"
-         f"<details class='fold sub' id='mn-{cid}'><summary>Ajuste manual "
-         f"<span class=s-sub>cambiar parámetros de la cámara a mano</span></summary><div class=inner>"
-         f"<p class=sub>Mueve un control y aparece <b>Aplicar</b>: el cambio va a la cámara, queda en la "
-         f"bitácora y en el perfil del contexto actual.{where} Las reglas siguen activas: si después se "
-         f"lee peor pueden volver a moverlo.</p>"]
+         f"<!--placas--></div>"
+         f"<div class=live-side id='mn-{cid}'><h3>Ajuste manual</h3>"
+         f"<p class=t-sub>Mueve un control y toca <b>Aplicar</b>: va a la cámara y queda en la bitácora.{where}</p>"]
     if not on or not profile:
         h.append("<p class=empty>Los controles se habilitan con el modo continuo encendido: así la cámara "
-                 "queda respaldada antes de tocarla.</p></div></details></div></details>")
+                 "queda respaldada antes de tocarla.</p></div></div></details>")
         return "".join(h)
+    if held:
+        h.append(f"<div class='watch warn hold'><span><b>Ajuste fijado hasta las "
+                 f"{time.strftime('%H:%M', time.localtime(hold['hold_until']))}.</b> El modo continuo no cambia "
+                 f"nada hasta entonces.</span><button type=button class=ghost data-act onclick=\"act('api/camara/"
+                 f"liberar?camara={cid}','¿Liberar el ajuste? El modo continuo vuelve a decidir desde ahora.',"
+                 f"'Liberar')\">Liberar ahora</button></div>")
+    h.append(f"<label class=hold-pick>Al aplicar, mantener mi ajuste"
+             f"<select data-hold aria-label='Tiempo que el modo continuo no toca el ajuste'>{opts}</select></label>"
+             f"<p class=t-sub style='margin:4px 0 0'>Durante ese tiempo el modo continuo no cambia nada; después "
+             f"sigue corrigiendo solo.</p>")
     by_role = {}
     for k in profile:
         p = params_meta.get(k) or {}
@@ -867,7 +911,7 @@ def manual_html(cam, params_meta, profile, on, ctx=None):
                  f"<summary>{esc(title)} <span class=s-sub>{len(roles)} "
                  f"{'ajuste' if len(roles) == 1 else 'ajustes'}</span></summary>"
                  f"<div class=inner>{rows}</div></details>")
-    h.append("</div></details></div></details>")
+    h.append("</div></div></details>")
     return "".join(h)
 
 
@@ -968,8 +1012,8 @@ def camera_html(store, cam, params_meta, status, rules):
                      "revisar que esté en línea con la IP y los datos de acceso de abajo.</div>")
     h.append("</div>")
     h.append(recent_html(cam, status, manual_html(
-        cam, params_meta, (ov["contexts"].get(ctx) or {}).get("profile") if ctx else None, on, ctx),
-        watch_html(store, cam, rules, on, ov["step"])))
+        cam, params_meta, (ov["contexts"].get(ctx) or {}).get("profile") if ctx else None, on, ctx, auto),
+        watch_html(store, cam, rules, on, ov["step"], auto, ctx)))
     h.append(steps_html(store, cam, params_meta))
     # calidad y perfil por contexto, lado a lado
     h.append("<div class=grid2>")

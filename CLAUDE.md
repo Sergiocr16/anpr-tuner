@@ -170,7 +170,9 @@ queda solo.
   `POST /api/camara/ajustar`, `Agent.set_value`): fija un
   parámetro verificado con los mismos límites que una regla. No se juzga ni se
   revierte solo; queda en el perfil del contexto y en la bitácora (actor
-  `manual`). Solo con el modo continuo encendido (cámara respaldada).
+  `manual`). Al aplicar se puede fijar 20 min a 3 h (`auto.hold_until`,
+  `hold_ctx`): en ese contexto el control no cambia nada, ni el freno general,
+  hasta que venza o se libere (`POST /api/camara/liberar`). Solo con el modo continuo encendido (cámara respaldada).
 - Los POST exigen la cabecera `X-Requested-With: anpr-tuner` (protección CSRF).
 - Para verlo de forma remota se usa un mapeo TCP **aparte** de RemoteIoT hacia
   el 8090. No tocar el servicio HTTP de RemoteIoT ni el nginx de aditum-gate:
