@@ -775,10 +775,20 @@ class TestAuto(unittest.TestCase):
         e = C.read_env(env)
         e["__path__"] = env
         srv = tuner.start_panel(self.s, e, self.store, [self.cam], "127.0.0.1", 0, [self.ag])
+        shots = []
+        srv.snapshot = lambda cid: shots.append(cid) or (jpeg(64, 36) if cid == "cam1" else None)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         base = f"http://127.0.0.1:{srv.server_address[1]}"
         try:
             page = urllib.request.urlopen(base + "/").read().decode()
+            # el ajuste manual vive dentro de la tarjeta de ultimas placas, con la imagen actual
+            self.assertLess(page.index("Últimas placas"), page.index("data-snap='api/captura?camara=cam1'"))
+            self.assertLess(page.index("data-snap='api/captura?camara=cam1'"), page.index("Bitácora de cambios"))
+            self.assertEqual(shots, [])  # la pagina sola no pide fotos a la camara
+            cap = urllib.request.urlopen(base + "/api/captura?camara=cam1")
+            self.assertEqual(cap.headers["Content-Type"], "image/jpeg")
+            with self.assertRaises(urllib.error.HTTPError):
+                urllib.request.urlopen(base + "/api/captura?camara=otra")
             self.assertIn("Apagar modo continuo", page)
             self.assertIn("Bitácora de cambios", page)
             self.assertIn("Placa quemada", page)

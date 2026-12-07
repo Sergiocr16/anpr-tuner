@@ -213,6 +213,17 @@ details.grp>.inner{padding:0 16px 6px;background:#fff;border-top:1px solid var(-
 .ctl .c-act button{min-height:38px;padding:0 14px;font-size:13.5px}
 .ctl .c-act .undo{background:#fff;color:var(--mut);border:1px solid var(--line-2);box-shadow:none}
 .ctl .c-diff{font:600 12.5px var(--mono);color:var(--pri);white-space:nowrap}
+details.tool{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
+details.tool>summary .btnlike{display:inline-flex;align-items:center;min-height:42px;padding:0 18px;border:1px solid var(--pri);border-radius:var(--radius-sm);color:var(--pri);font-weight:700;font-size:14.5px;background:#fff}
+details.tool>summary:hover .btnlike{background:var(--pri-50)}
+details.tool[open]>summary .btnlike{background:var(--pri);color:#fff}
+details.tool>.inner{margin-top:16px}
+.snap{background:#0d1b2a;border-radius:12px;overflow:hidden}
+.snap img{display:block;width:100%;max-height:540px;object-fit:contain}
+.snap-msg{color:#9aa6b8;font-size:13.5px;padding:60px 16px;text-align:center}
+.snap-bar{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 12px;background:#132337}
+.snap-bar .t-sub{color:#c3cede;margin:0}
+.snap-bar button{min-height:36px;padding:0 14px;font-size:13.5px;background:#fff;color:var(--ink);border:0;box-shadow:none}
 .tbl-wrap.scroll{max-height:330px;overflow:auto}
 .tbl-wrap.scroll th{position:sticky;top:0;z-index:1}
 @media(max-width:760px){.ctl{grid-template-columns:1fr}.ctl .c-act{justify-content:flex-start;display:none}.ctl.dirty .c-act{display:flex}}
@@ -440,6 +451,32 @@ document.addEventListener('click', e => {
     setParam(c.dataset.cam, c.dataset.key, c.dataset.label, ctlShown(c, v), v);
   }
 });
+// ----- imagen actual de la camara: solo se pide con el ajuste manual abierto
+const snapLast = {};
+async function snapLoad(){
+  for (const box of document.querySelectorAll('details[open] .snap')) {
+    const url = box.dataset.snap, img = box.querySelector('img'), msg = box.querySelector('.snap-msg');
+    if (snapLast[url]) { img.src = snapLast[url].src; img.hidden = false; msg.hidden = true;
+                         box.querySelector('[data-snap-at]').textContent = snapLast[url].at; }
+    try {
+      const r = await fetch(url + '&t=' + Date.now());
+      if (!r.ok) throw 0;
+      const src = URL.createObjectURL(await r.blob());
+      if (snapLast[url]) URL.revokeObjectURL(snapLast[url].src);
+      snapLast[url] = {src, at: 'Imagen de las ' + new Date().toLocaleTimeString()};
+      document.querySelectorAll('.snap[data-snap="' + url + '"]').forEach(b => {
+        const i = b.querySelector('img');
+        i.src = src; i.hidden = false; b.querySelector('.snap-msg').hidden = true;
+        b.querySelector('[data-snap-at]').textContent = snapLast[url].at;
+      });
+    } catch (e) {
+      if (!snapLast[url]) msg.textContent = 'No se pudo obtener la imagen de la cámara.';
+      else box.querySelector('[data-snap-at]').textContent = snapLast[url].at + ' (no se pudo renovar)';
+    }
+  }
+}
+document.addEventListener('click', e => { if (e.target.closest('[data-snap-go]')) snapLoad(); });
+document.addEventListener('toggle', e => { if (e.target.open && e.target.querySelector('.snap')) snapLoad(); }, true);
 // ----- secciones plegables: recuerdan si estaban abiertas
 function foldsApply(){
   document.querySelectorAll('details[id]').forEach(d => {
@@ -451,6 +488,7 @@ document.addEventListener('toggle', e => {
   if (e.target.id) sessionStorage.setItem('fold:' + e.target.id, e.target.open ? '1' : '0');
 }, true);
 foldsApply();
+snapLoad();
 // ----- refresco sin recargar: no interrumpe un modal, un formulario ni un ajuste a medio hacer
 async function refresh(){
   const a = document.activeElement;
@@ -468,6 +506,8 @@ async function refresh(){
     scrollTo(0, y);
   } catch (e) {}
 }
+// con un ajuste a medio hacer la pagina no se refresca, pero la imagen si
+setInterval(snapLoad, 15000);
 setInterval(refresh, 15000);
 """
 
@@ -539,7 +579,7 @@ def steps_html(store, cam, params_meta, limit=40):
     return "".join(h)
 
 
-def recent_html(cam, status):
+def recent_html(cam, status, tool=""):
     """Ultimas pasadas (miniatura en memoria + numeros), la mas nueva primero.
     Cada una se compara con la anterior para ver si la imagen mejora."""
     rec = status.get("recent") or []
@@ -547,7 +587,8 @@ def recent_html(cam, status):
          "Solo se guardan estas, en memoria: cada vehículo nuevo saca al más viejo y al reiniciar se "
          "vacía. Las flechas comparan con la pasada anterior.</p>"]
     if not rec:
-        h.append("<p class=empty>Todavía no pasó ningún vehículo desde que arrancó el servicio.</p></section>")
+        h.append("<p class=empty>Todavía no pasó ningún vehículo desde que arrancó el servicio.</p>"
+                 + tool + "</section>")
         return "".join(h)
     h.append("<div class=plates>")
     for i, r in enumerate(rec):
@@ -580,7 +621,7 @@ def recent_html(cam, status):
         h.append(f"<div class='plate{' first' if i == 0 else ''}'>{img}<div class=p-top>{state}"
                  f"<span class=t-sub style='margin:0'>{fmt_ts(r['ts'], False)}</span></div>"
                  f"<div class=p-num>{' · '.join(nums) or '—'}</div>{chg}</div>")
-    h.append("</div></section>")
+    h.append("</div>" + tool + "</section>")
     return "".join(h)
 
 
@@ -644,14 +685,21 @@ def _control(cam, k, p, cur):
 
 def manual_html(cam, params_meta, profile, on, ctx=None):
     """Ajuste manual: controles agrupados para fijar un parametro verificado."""
+    cid = esc(cam.id)
     where = f" Estás ajustando el perfil de <b>{esc(CTX_LABEL.get(ctx, ctx)).lower()}</b>." if ctx else ""
-    h = [f"<section class=card id=manual><h2>Ajuste manual</h2><p class=sub>Mueve un control y aparece "
-         f"<b>Aplicar</b>. El cambio va a la cámara en el momento, queda en la bitácora y en el perfil del "
-         f"contexto actual.{where} Las reglas siguen activas: si después se lee peor pueden volver a moverlo."
-         f"</p>"]
+    h = [f"<details class='fold tool' id='mn-{cid}'><summary><span class=btnlike>Ajuste manual</span>"
+         f"<span class=s-sub>ver la imagen de la cámara y cambiar parámetros a mano</span></summary>"
+         f"<div class=inner><div class=snap data-snap='api/captura?camara={cid}'>"
+         f"<img alt='Imagen actual de la cámara' hidden><div class=snap-msg>Cargando la imagen de la cámara…</div>"
+         f"<div class=snap-bar><span class=t-sub data-snap-at></span>"
+         f"<button type=button class=ghost data-snap-go>Actualizar imagen</button></div></div>"
+         f"<p class=sub style='margin-top:14px'>La imagen es una foto del momento (no se guarda) y se "
+         f"renueva sola cada pocos segundos mientras esto esté abierto. Mueve un control y aparece "
+         f"<b>Aplicar</b>: el cambio va a la cámara, queda en la bitácora y en el perfil del contexto "
+         f"actual.{where} Las reglas siguen activas: si después se lee peor pueden volver a moverlo.</p>"]
     if not on or not profile:
-        h.append("<p class=empty>Disponible con el modo continuo encendido: así la cámara queda respaldada "
-                 "antes de tocarla.</p></section>")
+        h.append("<p class=empty>Los controles se habilitan con el modo continuo encendido: así la cámara "
+                 "queda respaldada antes de tocarla.</p></div></details>")
         return "".join(h)
     by_role = {}
     for k in profile:
@@ -670,7 +718,7 @@ def manual_html(cam, params_meta, profile, on, ctx=None):
                  f"<summary>{esc(title)} <span class=s-sub>{len(roles)} "
                  f"{'ajuste' if len(roles) == 1 else 'ajustes'}</span></summary>"
                  f"<div class=inner>{rows}</div></details>")
-    h.append("</section>")
+    h.append("</div></details>")
     return "".join(h)
 
 
@@ -770,7 +818,8 @@ def camera_html(store, cam, params_meta, status, rules):
             h.append("<div class=note>Leyendo la configuración de la cámara (solo lectura). Si no avanza, "
                      "revisar que esté en línea con la IP y los datos de acceso de abajo.</div>")
     h.append("</div>")
-    h.append(recent_html(cam, status))
+    h.append(recent_html(cam, status, manual_html(
+        cam, params_meta, (ov["contexts"].get(ctx) or {}).get("profile") if ctx else None, on, ctx)))
     h.append(steps_html(store, cam, params_meta))
     # calidad y perfil por contexto, lado a lado
     h.append("<div class=grid2>")
@@ -797,8 +846,6 @@ def camera_html(store, cam, params_meta, status, rules):
             h.append("<p class=empty>Todavía no se usó este contexto con el modo continuo.</p>")
         h.append("</section>")
     h.append("</div>")
-    h.append(manual_html(cam, params_meta, (ov["contexts"].get(ctx) or {}).get("profile") if ctx else None,
-                         on, ctx))
     # conexion
     pw_hint = "dejar vacío para usar la guardada" if status.get("has_pass") else ""
     conn_open = " open" if not (status.get("connected") and status.get("has_pass")) else ""

@@ -162,9 +162,12 @@ queda solo.
   están definidos en `.env` (vacíos = uso local sin login). Exponerlo por
   RemoteIoT sin definirlos lo deja abierto.
 - Solo sirve `/`, `/api/estado`, `/api/placa` (miniatura en memoria de una de
-  las últimas pasadas) y `/static/aditum-logo.png`. Nunca `tuner.db`, XML,
+  las últimas pasadas), `/api/captura` (foto del momento para el ajuste
+  manual: se pide a la cámara con un cliente propio, como mucho una cada 3 s,
+  y no se guarda) y `/static/aditum-logo.png`. Nunca `tuner.db`, XML,
   respaldos, el log ni `.env`.
-- **Ajuste manual** (`POST /api/camara/ajustar`, `Agent.set_value`): fija un
+- **Ajuste manual** (botón dentro de la tarjeta "Últimas placas";
+  `POST /api/camara/ajustar`, `Agent.set_value`): fija un
   parámetro verificado con los mismos límites que una regla. No se juzga ni se
   revierte solo; queda en el perfil del contexto y en la bitácora (actor
   `manual`). Solo con el modo continuo encendido (cámara respaldada).

@@ -381,6 +381,12 @@ class PanelHandler(http.server.BaseHTTPRequestHandler):
             body = {"pending": pending,
                     "last": {k: last[k] for k in ("at", "ok", "text")} if last else None}
             return self._send(200, json.dumps(body), "application/json")
+        if path == "/api/captura":
+            # foto del momento para el ajuste manual: se pide a la camara y no se guarda
+            data = self.server.snapshot((urllib.parse.parse_qs(query).get("camara") or [""])[0])
+            if not data:
+                return self._send(502, "sin imagen")
+            return self._send(200, data, "image/jpeg")
         if path == "/api/placa":
             # miniatura de una de las ultimas pasadas: vive solo en memoria
             q = urllib.parse.parse_qs(query)
@@ -594,6 +600,30 @@ def start_panel(s, env, store, cams, bind, port, agents=None):
         ag = next((x for x in agents or [] if x.cam.id == cam_id), None)
         return ag.thumb(rid) if ag else None
     srv.thumb = thumb
+
+    snaps, snap_lock = {}, threading.Lock()
+
+    def snapshot(cam_id):
+        """Foto actual de la camara, reducida, solo en memoria. Cliente propio
+        (no comparte sesion con el motor) y una consulta cada 3 s como mucho."""
+        from anpr_tuner import quality
+        cam = next((c for c in cams if c.id == cam_id), None)
+        if cam is None:
+            return None
+        with snap_lock:
+            at, data = snaps.get(cam_id, (0, None))
+            if time.time() - at < 3:
+                return data
+            data = None
+            try:
+                r = client_for(s, current_env(), cam).get(discovery.SNAPSHOT, timeout=(3, 8))
+                if r.status_code == 200 and r.content[:3] == b"\xff\xd8\xff":
+                    data = quality.thumb(r.content, width=1280)
+            except Exception:
+                pass
+            snaps[cam_id] = (time.time(), data)
+            return data
+    srv.snapshot = snapshot
 
     def connect_camera(cam, body):
         """Prueba IP/credenciales con UNA consulta y, si responden, las guarda y
