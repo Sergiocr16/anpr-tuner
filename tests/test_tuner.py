@@ -865,6 +865,9 @@ class TestAuto(unittest.TestCase):
             # la tira en una linea queda debajo de la imagen de la camara, antes de los controles
             self.assertLess(page2.index("data-snap-live"), page2.index("class='plates line'"))
             self.assertLess(page2.index("class='plates line'"), page2.index("class=ctl "))
+            # orden: Ver en vivo (imagen) -> placas -> Ajuste manual (controles)
+            self.assertLess(page2.index("<span class=btnlike>Ver en vivo</span>"), page2.index("Ajuste manual"))
+            self.assertLess(page2.index("class='plates line'"), page2.index("id='mn-cam1'"))
             self.assertNotIn("<!--placas-->", page2)
             with self.assertRaises(urllib.error.HTTPError):
                 urllib.request.urlopen(f"{base}/api/placa?camara=cam1&n=999999")

@@ -232,7 +232,48 @@ details.tool>.inner{margin-top:16px}
 .snap.live{box-shadow:0 0 0 3px var(--err)}
 .tbl-wrap.scroll{max-height:330px;overflow:auto}
 .tbl-wrap.scroll th{position:sticky;top:0;z-index:1}
+.grid2{grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr))}
+details.sub>summary{min-height:44px}
+details.tool details.sub>summary{font-size:15px}
 @media(max-width:760px){.ctl{grid-template-columns:1fr}.ctl .c-act{justify-content:flex-start;display:none}.ctl.dirty .c-act{display:flex}}
+@media(max-width:640px){
+body{font-size:15px}
+.appbar-inner{padding:10px 14px}
+.wrap{padding:12px 10px 60px}
+.card{padding:16px 14px;border-radius:14px;margin-bottom:10px}
+h1{font-size:20px}h2{font-size:16.5px}
+.row{gap:10px}.row>.spacer{display:none}
+.row>button,.row>.chip{flex:1 1 auto;justify-content:center}
+.kpis{grid-template-columns:1fr 1fr;gap:8px;margin:14px 0 0}
+.kpi{padding:10px 12px}.t-big{font-size:22px}.t-label{font-size:10px}
+.grid2{gap:10px;margin-bottom:10px}
+.stat{flex-direction:column;gap:2px}
+details.fold>summary{min-height:44px;flex-wrap:wrap;row-gap:2px}
+details.fold>summary .s-sub{flex:1 1 100%;order:3}
+details.fold>summary::after{order:2}
+details.tool>summary .btnlike{min-height:46px}
+details.grp>summary{padding:12px}
+details.grp>.inner{padding:0 12px 4px}
+.ctl{padding:14px 0;gap:10px}
+.ctl.dirty{margin:0 -12px;padding-left:12px;padding-right:12px}
+.ctl .c-in{flex-wrap:wrap}
+.ctl input[type=range]{min-width:0;flex:1 1 150px;height:36px}
+.ctl input[type=number],.ctl select{min-height:44px;font-size:16px}
+.ctl select{width:100%}
+.seg{display:flex;width:100%}.seg button{flex:1 1 0;min-height:44px;padding:0 8px}
+.ctl .c-act{flex-wrap:wrap}.ctl .c-act button{flex:1 1 0;min-height:44px}
+.ctl .c-diff{flex:1 1 100%}
+.snap{border-radius:10px;margin:0 -4px}
+.snap img{max-height:60vh}
+.snap-bar{flex-direction:column;align-items:stretch;gap:6px}
+.snap-btns button{flex:1 1 0;min-height:44px}
+.plates{grid-template-columns:1fr 1fr;gap:8px}
+.plates.line .plate{flex:0 0 136px}
+.tbl{font-size:13px}.tbl th,.tbl td{padding:8px 9px}
+.fields{grid-template-columns:1fr}
+.fields input{font-size:16px}
+dialog{max-width:calc(100vw - 24px)}
+}
 .empty{color:var(--mut);font-size:13.5px;margin:14px 0 0}
 .note{background:var(--warn-bg);border:1px solid var(--warn-line);color:#5c3d00;border-radius:12px;padding:12px 14px;font-size:13.5px;margin-top:14px}
 .ok{color:var(--ok)}.bad{color:var(--err)}.warn{color:var(--warn)}
@@ -470,7 +511,7 @@ function snapPaint(url){
       b.querySelector('[data-snap-at]').textContent = last.at;
     }
     const lv = b.querySelector('[data-snap-live]');
-    lv.textContent = left ? 'Detener (' + Math.floor(left / 60000) + ':' +
+    lv.textContent = left ? 'Pausar (' + Math.floor(left / 60000) + ':' +
       String(Math.floor(left % 60000 / 1000)).padStart(2, '0') + ')' : 'Ver en vivo';
     lv.classList.toggle('on', !!left);
     b.classList.toggle('live', !!left);
@@ -520,6 +561,13 @@ document.addEventListener('click', e => {
   else if (e.target.closest('[data-snap-go]')) snapFetch(box.dataset.snap, false);
 });
 document.addEventListener('toggle', e => { if (e.target.open && e.target.querySelector('.snap')) snapLoad(); }, true);
+// abrir "Ver en vivo" a mano arranca el vivo (no al recargar la pagina con la ventana ya abierta)
+document.addEventListener('click', e => {
+  const sm = e.target.closest('details.tool > summary');
+  if (!sm || sm.parentElement.open) return;
+  const box = sm.parentElement.querySelector('.snap');
+  if (box) setTimeout(() => { if (!snapLive[box.dataset.snap]) snapLiveRun(box.dataset.snap); }, 50);
+});
 // ----- secciones plegables: recuerdan si estaban abiertas
 function foldsApply(){
   document.querySelectorAll('details[id]').forEach(d => {
@@ -750,22 +798,24 @@ def manual_html(cam, params_meta, profile, on, ctx=None):
     """Ajuste manual: controles agrupados para fijar un parametro verificado."""
     cid = esc(cam.id)
     where = f" Estás ajustando el perfil de <b>{esc(CTX_LABEL.get(ctx, ctx)).lower()}</b>." if ctx else ""
-    h = [f"<details class='fold tool' id='mn-{cid}'><summary><span class=btnlike>Ajuste manual</span>"
-         f"<span class=s-sub>ver la imagen de la cámara y cambiar parámetros a mano</span></summary>"
+    h = [f"<details class='fold tool' id='vv-{cid}'><summary><span class=btnlike>Ver en vivo</span>"
+         f"<span class=s-sub>imagen de la cámara, últimas placas y ajuste manual</span></summary>"
          f"<div class=inner><div class=snap data-snap='api/captura?camara={cid}'>"
          f"<img alt='Imagen actual de la cámara' hidden><div class=snap-msg>Cargando la imagen de la cámara…</div>"
          f"<div class=snap-bar><span class=t-sub data-snap-at></span>"
          f"<span class=snap-btns><button type=button data-snap-go>Actualizar imagen</button>"
          f"<button type=button data-snap-live>Ver en vivo</button></span></div></div>"
+         f"<p class=t-sub style='margin:8px 0 0'>Dos imágenes por segundo durante 2 minutos; después queda "
+         f"en pausa hasta tocar <b>Ver en vivo</b> otra vez. No se guarda nada.</p>"
          f"<!--placas-->"
-         f"<p class=sub style='margin-top:14px'>La imagen es una foto del momento (no se guarda) y se "
-         f"renueva sola cada pocos segundos mientras esto esté abierto. <b>Ver en vivo</b> la renueva "
-         f"dos veces por segundo durante 2 minutos. Mueve un control y aparece "
-         f"<b>Aplicar</b>: el cambio va a la cámara, queda en la bitácora y en el perfil del contexto "
-         f"actual.{where} Las reglas siguen activas: si después se lee peor pueden volver a moverlo.</p>"]
+         f"<details class='fold sub' id='mn-{cid}'><summary>Ajuste manual "
+         f"<span class=s-sub>cambiar parámetros de la cámara a mano</span></summary><div class=inner>"
+         f"<p class=sub>Mueve un control y aparece <b>Aplicar</b>: el cambio va a la cámara, queda en la "
+         f"bitácora y en el perfil del contexto actual.{where} Las reglas siguen activas: si después se "
+         f"lee peor pueden volver a moverlo.</p>"]
     if not on or not profile:
         h.append("<p class=empty>Los controles se habilitan con el modo continuo encendido: así la cámara "
-                 "queda respaldada antes de tocarla.</p></div></details>")
+                 "queda respaldada antes de tocarla.</p></div></details></div></details>")
         return "".join(h)
     by_role = {}
     for k in profile:
@@ -784,7 +834,7 @@ def manual_html(cam, params_meta, profile, on, ctx=None):
                  f"<summary>{esc(title)} <span class=s-sub>{len(roles)} "
                  f"{'ajuste' if len(roles) == 1 else 'ajustes'}</span></summary>"
                  f"<div class=inner>{rows}</div></details>")
-    h.append("</div></details>")
+    h.append("</div></details></div></details>")
     return "".join(h)
 
 
