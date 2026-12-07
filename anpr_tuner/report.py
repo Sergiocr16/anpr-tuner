@@ -173,7 +173,7 @@ button:disabled{opacity:.5;cursor:default}
 .watch.warn{background:var(--warn-bg);border-color:var(--warn-line);color:#5c3d00}
 .plates.line{display:flex;overflow-x:auto;margin-top:8px;padding-bottom:6px;scroll-snap-type:x proximity}
 .plates.line .plate{flex:0 0 150px;scroll-snap-align:start}
-section:has(>details.tool[open])>.plates,section:has(>details.tool[open])>.sub{display:none}
+section:has(>details.tool[open])>.plates,section:has(>details.tool[open])>.sub,section:has(>details.tool[open])>.empty{display:none}
 .plate{border:1px solid var(--line);border-radius:12px;padding:8px;background:#fff;min-width:0}
 .plate.first{border-color:var(--pri);box-shadow:0 0 0 2px var(--pri-50)}
 .plate img,.plate .noimg{display:block;width:100%;height:70px;object-fit:contain;background:#0d1b2a;border-radius:8px}
@@ -245,9 +245,11 @@ details.tool>.inner{margin-top:16px}
 .live-side{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow-y:auto;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:#fbfcfe}
 }
 @media(min-width:1400px){
-.livegrid:has(.live-plates){grid-template-columns:minmax(0,1fr) 190px 400px}
-.live-plates{grid-column:2;grid-row:1;position:sticky;top:12px}
+.livegrid:has(.live-plates){grid-template-columns:190px minmax(0,1fr) 400px}
+.live-plates{grid-column:1;grid-row:1;position:sticky;top:12px}
+.live-main{grid-column:2;grid-row:1}
 .live-side{grid-column:3;grid-row:1}
+.plates-empty{border:1px dashed var(--line-2);border-radius:12px;padding:18px 12px;margin:8px 0 0;font-size:13px;text-align:center}
 .live-plates .plates.line{flex-direction:column;overflow-x:hidden;overflow-y:auto;max-height:calc(100vh - 60px);padding:0 4px 0 0}
 .live-plates .plates.line .plate{flex:none}
 }
@@ -772,8 +774,10 @@ def recent_html(cam, status, tool="", watch=""):
          "Solo se guardan estas, en memoria: cada vehículo nuevo saca al más viejo y al reiniciar se "
          "vacía. Las flechas comparan con la pasada anterior.</p>", watch]
     if not rec:
+        empty = ("<div class=live-plates><div class=t-label>Últimas placas</div>"
+                 "<p class='empty plates-empty'>Vacío por ahora: aparecen aquí cuando pase el próximo vehículo.</p></div>")
         h.append("<p class=empty>Todavía no pasó ningún vehículo desde que arrancó el servicio.</p>"
-                 + tool + "</section>")
+                 + tool.replace("<!--placas-->", empty) + "</section>")
         return "".join(h)
     items = []
     for i, r in enumerate(rec):
