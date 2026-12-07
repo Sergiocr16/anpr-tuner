@@ -381,6 +381,16 @@ class PanelHandler(http.server.BaseHTTPRequestHandler):
             body = {"pending": pending,
                     "last": {k: last[k] for k in ("at", "ok", "text")} if last else None}
             return self._send(200, json.dumps(body), "application/json")
+        if path == "/api/placa":
+            # miniatura de una de las ultimas pasadas: vive solo en memoria
+            q = urllib.parse.parse_qs(query)
+            try:
+                data = self.server.thumb((q.get("camara") or [""])[0], int((q.get("n") or ["0"])[0]))
+            except ValueError:
+                data = None
+            if not data:
+                return self._send(404, "no encontrado")
+            return self._send(200, data, "image/jpeg")
         if path == "/static/aditum-logo.png":
             with open(os.path.join(STATIC, "aditum-logo.png"), "rb") as f:
                 return self._send(200, f.read(), "image/png")
@@ -448,6 +458,20 @@ class PanelHandler(http.server.BaseHTTPRequestHandler):
                 return self._send(400, "Datos invalidos")
             ok, text = self.server.connect_camera(cam, body)  # una sola consulta
             return self._send(200 if ok else 400, f"Conectado a {text}." if ok else text)
+        if path == "/api/camara/ajustar":
+            q = urllib.parse.parse_qs(query)
+            key, value = (q.get("key") or [""])[0], (q.get("value") or [""])[0].strip()
+            if not auto_on:
+                return self._send(409, "Encender primero el modo continuo: así la cámara queda respaldada")
+            if store.get_state(cam.id, "auto_request"):
+                return self._send(409, "Ya hay un pedido en curso")
+            if not key or not value or len(key) > 200 or len(value) > 40:
+                return self._send(400, "Falta el parámetro o el valor")
+            store.set_state(cam.id, "auto_request", {"action": "set", "key": key, "value": value,
+                                                     "at": time.time()})
+            log(f"[{cam.id}] pedido desde el panel: ajuste manual {key} = {value}")
+            self.server.wake.set()
+            return self._send(200, "Pedido enviado")
         if path in ("/api/auto/encender", "/api/auto/apagar"):
             on = path.endswith("encender")
             if store.get_state(cam.id, "auto_request"):
@@ -559,10 +583,17 @@ def start_panel(s, env, store, cams, bind, port, agents=None):
             ag = next((x for x in agents or [] if x.cam is c), None)
             st = {"connected": bool(ag and ag.stream and ag.stream.connected), "n_cams": len(cams),
                   "host": e.get(f"{c.env_prefix}_HOST"), "user": e.get(f"{c.env_prefix}_USER"),
-                  "has_pass": bool(e.get(f"{c.env_prefix}_PASS"))}
+                  "has_pass": bool(e.get(f"{c.env_prefix}_PASS")),
+                  "recent": [{k: v for k, v in r.items() if k != "jpeg"} | {"img": bool(r["jpeg"])}
+                             for r in reversed(list(ag.recent))] if ag else []}
             meta.append((c, params_meta(s, c), st))
         return report.render(store, meta, sel, rules)
     srv.render = render
+
+    def thumb(cam_id, rid):
+        ag = next((x for x in agents or [] if x.cam.id == cam_id), None)
+        return ag.thumb(rid) if ag else None
+    srv.thumb = thumb
 
     def connect_camera(cam, body):
         """Prueba IP/credenciales con UNA consulta y, si responden, las guarda y

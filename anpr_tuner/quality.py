@@ -185,6 +185,29 @@ def zone_metrics(jpeg, vrect):
             "zone_p95": round(float(np.percentile(z, 95)), 1)}
 
 
+def thumb(jpeg, vrect=None, width=360):
+    """Miniatura JPEG en memoria para el panel (nunca va a disco). Con vrect
+    recorta la mitad baja del vehiculo en la foto completa: es lo que se
+    muestra cuando la camara no detecto placa y no mando recorte."""
+    try:
+        im = Image.open(io.BytesIO(jpeg)).convert("RGB")
+        if vrect is not None:
+            x, y, w, h = (float(vrect[k]) for k in ("X", "Y", "width", "height"))
+            W, H = im.size
+            box = (int(x / 1000 * W), int((y + h * 0.4) / 1000 * H),
+                   int((x + w) / 1000 * W), int((y + h) / 1000 * H))
+            if box[2] - box[0] < 20 or box[3] - box[1] < 20:
+                return None
+            im = im.crop(box)
+        if im.width > width:
+            im = im.resize((width, max(1, round(im.height * width / im.width))))
+        out = io.BytesIO()
+        im.save(out, "JPEG", quality=80)
+        return out.getvalue()
+    except Exception:
+        return None
+
+
 def split_images(images, pictures):
     """Identifica recorte de placa y escena entre las imagenes del evento."""
     if not images:

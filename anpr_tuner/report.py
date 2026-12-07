@@ -14,7 +14,7 @@ from .engine import overview
 
 CTX_LABEL = {"dia": "Día", "noche": "Noche (infrarrojo)"}
 PROBLEM_LABEL = {"quemada": "Placa quemada", "oscura": "Placa oscura", "sin_lectura": "Lectura baja",
-                 "manual": "Prueba del agente", "freno": "Freno general"}
+                 "manual": "Ajuste a mano", "freno": "Freno general"}
 ROLE_LABEL = {
     "zoom": "Zoom", "focus": "Enfoque", "focus_mode": "Modo de enfoque",
     "exposure_time": "Exposición (obturador)", "exposure_mode": "Modo de exposición",
@@ -131,6 +131,18 @@ button:disabled{opacity:.5;cursor:default}
 .list{margin:0;padding:0;list-style:none;font-size:13.5px}
 .list li{padding:9px 0;border-bottom:1px solid var(--line);display:flex;gap:12px;justify-content:space-between}
 .list li:last-child{border-bottom:0}
+.plates{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-top:14px}
+.plate{border:1px solid var(--line);border-radius:12px;padding:8px;background:#fff;min-width:0}
+.plate.first{border-color:var(--pri);box-shadow:0 0 0 2px var(--pri-50)}
+.plate img,.plate .noimg{display:block;width:100%;height:70px;object-fit:contain;background:#0d1b2a;border-radius:8px}
+.plate .noimg{display:flex;align-items:center;justify-content:center;color:#9aa6b8;font-size:12px}
+.plate .p-top{display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:7px;font-size:12.5px;font-weight:700}
+.plate .p-ok{color:var(--ok)}.plate .p-bad{color:var(--err)}
+.plate .p-num{font-size:12px;color:var(--mut);margin-top:3px;font-variant-numeric:tabular-nums}
+.plate .up{color:var(--ok)}.plate .down{color:var(--err)}
+.plate .p-chg{font-size:11.5px;font-weight:600;color:var(--pri);margin-top:3px}
+.manual input,.manual select{min-height:38px;padding:0 10px;border:1px solid var(--line-2);border-radius:10px;font:500 14px var(--sans);max-width:170px;background:#fff}
+.manual button{min-height:38px;padding:0 14px;font-size:13.5px}
 .empty{color:var(--mut);font-size:13.5px;margin:14px 0 0}
 .note{background:var(--warn-bg);border:1px solid var(--warn-line);color:#5c3d00;border-radius:12px;padding:12px 14px;font-size:13.5px;margin-top:14px}
 .ok{color:var(--ok)}.bad{color:var(--err)}.warn{color:var(--warn)}
@@ -320,11 +332,17 @@ async function act(url, ask, okLabel){
   await modal({title: 'Sigue en curso', text: 'El pedido tarda más de lo normal. Revisa el panel en unos minutos.'});
   location.reload();
 }
+function setParam(cam, key, label, btn){
+  const v = btn.closest('tr').querySelector('[data-val]').value;
+  act('api/camara/ajustar?camara=' + encodeURIComponent(cam) + '&key=' + encodeURIComponent(key) +
+      '&value=' + encodeURIComponent(v),
+      '¿Fijar ' + label + ' en ' + v + '? Queda en el perfil del contexto actual y en la bitácora.', 'Aplicar');
+}
 // recarga periodica sin interrumpir un modal abierto ni un formulario a medio llenar
 setInterval(() => {
   const a = document.activeElement;
-  if (!document.getElementById('dlg').open && !(a && a.tagName === 'INPUT')) location.reload();
-}, 120000);
+  if (!document.getElementById('dlg').open && !(a && /INPUT|SELECT/.test(a.tagName))) location.reload();
+}, 30000);
 """
 
 
@@ -384,7 +402,7 @@ def steps_html(store, cam, params_meta, limit=40):
         res = {"kept": "<span class='chip ok'>Conservado</span>",
                "reverted": "<span class=chip>Revertido</span>",
                "running": "<span class='chip warn'>En evaluación</span>"}.get(r["status"], esc(r["status"]))
-        who = " <span class=t-sub>(agente)</span>" if r["actor"] == "agente" else ""
+        who = " <span class=t-sub>(prueba del agente)</span>" if r["actor"] == "agente" else ""
         rate = lambda x: f"{x.get('ok')}/{x.get('n')}" if x.get("n") else "—"
         h.append(f"<tr><td class=mono>{fmt_ts(r['ts'])}</td><td>{esc(CTX_LABEL.get(r['ctx'], r['ctx']))}</td>"
                  f"<td>{esc(PROBLEM_LABEL.get(r['problem'], r['problem']))}{who}</td>"
@@ -392,6 +410,84 @@ def steps_html(store, cam, params_meta, limit=40):
                  f"{esc(r['new_value'])}</span></td><td class=mono>{rate(b)} → {rate(a)}</td>"
                  f"<td>{res}<br><small class=t-sub>{esc(r['note'] or '')}</small></td></tr>")
     h.append("</table></div></section>")
+    return "".join(h)
+
+
+def recent_html(cam, status):
+    """Ultimas pasadas (miniatura en memoria + numeros), la mas nueva primero.
+    Cada una se compara con la anterior para ver si la imagen mejora."""
+    rec = status.get("recent") or []
+    h = ["<section class=card><h2>Últimas placas</h2><p class=sub>Las últimas pasadas, la más nueva primero. "
+         "Solo se guardan estas, en memoria: cada vehículo nuevo saca al más viejo y al reiniciar se "
+         "vacía. Las flechas comparan con la pasada anterior.</p>"]
+    if not rec:
+        h.append("<p class=empty>Todavía no pasó ningún vehículo desde que arrancó el servicio.</p></section>")
+        return "".join(h)
+    h.append("<div class=plates>")
+    for i, r in enumerate(rec):
+        prev = rec[i + 1] if i + 1 < len(rec) else None
+        if r.get("img"):
+            alt = "Recorte de la placa" if r.get("plate_crop") else "Zona del vehículo (sin placa detectada)"
+            img = f"<img loading=lazy alt='{alt}' src='api/placa?camara={esc(cam.id)}&n={int(r['id'])}'>"
+        else:
+            img = "<div class=noimg>sin imagen</div>"
+        state = ("<span class=p-ok>Leída</span>" if r.get("good")
+                 else "<span class=p-bad>No leída</span>")
+        nums = []
+        for k, label in (("mean", "brillo"), ("contrast", "contraste")):
+            v = r.get(k)
+            if v is None:
+                continue
+            arrow = ""
+            if prev and prev.get(k) is not None and abs(v - prev[k]) >= 3:
+                # mas contraste es mejor; el brillo solo se indica (sube o baja)
+                cls = ("up" if v > prev[k] else "down") if k == "contrast" else ""
+                arrow = f" <span class='{cls}'>{'▲' if v > prev[k] else '▼'}</span>"
+            nums.append(f"{label} {v:.0f}{arrow}")
+        prob = PROBLEM_LABEL.get(r.get("problem"))
+        if prob:
+            nums.append(f"<span class=p-bad>{esc(prob.lower())}</span>")
+        if not r.get("plate_crop"):
+            nums.append("sin placa detectada")
+        chg = ("<div class=p-chg>Primera con un ajuste nuevo</div>"
+               if prev and prev.get("h") != r.get("h") else "")
+        h.append(f"<div class='plate{' first' if i == 0 else ''}'>{img}<div class=p-top>{state}"
+                 f"<span class=t-sub style='margin:0'>{fmt_ts(r['ts'], False)}</span></div>"
+                 f"<div class=p-num>{' · '.join(nums) or '—'}</div>{chg}</div>")
+    h.append("</div></section>")
+    return "".join(h)
+
+
+def manual_html(cam, params_meta, profile, on):
+    """Ajuste manual: fijar un parametro verificado desde el panel."""
+    h = ["<section class='card manual'><h2>Ajuste manual</h2><p class=sub>Cambiar un parámetro de imagen a "
+         "mano. Se aplica en la cámara, queda en el perfil del contexto actual y en la bitácora. Las "
+         "reglas siguen activas: si después se lee peor, pueden volver a moverlo.</p>"]
+    if not on or not profile:
+        h.append("<p class=empty>Disponible con el modo continuo encendido (así la cámara queda "
+                 "respaldada antes de tocarla).</p></section>")
+        return "".join(h)
+    rows = []
+    for k in sorted(profile, key=lambda k: ROLE_LABEL.get(params_meta.get(k, {}).get("role"), "~" + k)):
+        p = params_meta.get(k) or {}
+        role = p.get("role")
+        if not role or role == "scene_schedule" or not p.get("write_verified"):
+            continue
+        cur = profile[k]
+        if p.get("type") == "enum":
+            ctl = "<select data-val>" + "".join(
+                f"<option{' selected' if str(o) == str(cur) else ''}>{esc(o)}</option>"
+                for o in p.get("options") or []) + "</select>"
+        else:
+            ctl = (f"<input data-val type=number step=any min='{esc(p.get('min'))}' max='{esc(p.get('max'))}' "
+                   f"value='{esc(cur)}' aria-label='{esc(ROLE_LABEL.get(role, role))}'>"
+                   f" <span class=t-sub>{esc(p.get('min'))} a {esc(p.get('max'))}</span>")
+        label = ROLE_LABEL.get(role, role)
+        rows.append(f"<tr><td>{esc(label)}</td><td class=mono>{esc(cur)}</td><td>{ctl}</td>"
+                    f"<td><button type=button data-act onclick=\"setParam('{esc(cam.id)}','{jsq(k)}',"
+                    f"'{jsq(label)}',this)\">Aplicar</button></td></tr>")
+    h.append("<div class=tbl-wrap><table class=tbl><tr><th>Parámetro</th><th>Ahora</th><th>Nuevo valor</th>"
+             "<th></th></tr>" + "".join(rows) + "</table></div></section>")
     return "".join(h)
 
 
@@ -476,12 +572,14 @@ def camera_html(store, cam, params_meta, status, rules):
             h.append("<div class=note>Leyendo la configuración de la cámara (solo lectura). Si no avanza, "
                      "revisar que esté en línea con la IP y los datos de acceso de abajo.</div>")
     h.append("</div>")
+    h.append(recent_html(cam, status))
+    h.append(steps_html(store, cam, params_meta))
     # calidad y perfil por contexto
     for c in ("dia", "noche"):
         x = ov["contexts"][c]
         _, base = store.stable(cam.id, "base:" + c)
-        cur = " <span class='chip ok'>ahora</span>" if on and ctx == c else ""
-        h.append(f"<section class=card><div class=row><h2>{esc(CTX_LABEL[c])}{cur}</h2></div>"
+        cur = "<span class='chip ok'>Ahora</span>" if on and ctx == c else ""
+        h.append(f"<section class=card><div class=row><h2>{esc(CTX_LABEL[c])}</h2>{cur}</div>"
                  f"<div class=tbl-wrap><table class=tbl><tr><th>Placas leídas</th><th></th></tr>"
                  f"<tr><td>Últimas 20</td><td>{_quality(x['last'])}</td></tr>"
                  f"<tr><td>Últimas 24 h</td><td>{_quality(x['day'])}</td></tr>"
@@ -493,7 +591,7 @@ def camera_html(store, cam, params_meta, status, rules):
         else:
             h.append("<p class=empty>Todavía no se usó este contexto con el modo continuo.</p>")
         h.append("</section>")
-    h.append(steps_html(store, cam, params_meta))
+    h.append(manual_html(cam, params_meta, (ov["contexts"].get(ctx) or {}).get("profile") if ctx else None, on))
     # conexion
     pw_hint = "dejar vacío para usar la guardada" if status.get("has_pass") else ""
     h.append(f"<section class=card><h2>Conexión con la cámara</h2>"

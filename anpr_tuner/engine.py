@@ -20,6 +20,7 @@ Reglas:
   la camara rechaza cambios de imagen. El control lo desactiva; el respaldo lo
   devuelve al apagar.
 """
+import collections
 import json
 import os
 import threading
@@ -32,6 +33,7 @@ from .store import config_hash  # noqa: F401  (lo usan backups y tests)
 
 DEFAULT_WINDOW = "__default__"  # config que dejo la ultima restauracion de un respaldo
 WARMUP_MIN_S = 20
+RECENT_MAX = 8                  # ultimas pasadas con miniatura, solo en memoria (panel)
 PLATE_MEMORY_S = 24 * 3600      # el texto de las placas solo vive en memoria este tiempo
 ENUM_ORDER = {"wdr": ["close", "auto", "open"]}
 MODE_ROLES = ("supplement_light_mode", "exposure_mode", "dnr_mode", "iris_mode")
@@ -92,6 +94,9 @@ class Agent:
         self.plates = {}            # texto -> [ts...]; solo en memoria
         self.plates_lock = threading.Lock()
         self.pass_ = None           # pasada en curso (vehiculo frente a la camara)
+        # Ultimas pasadas para el panel: miniatura y numeros. Solo en memoria:
+        # la mas nueva desplaza a la mas vieja y nada de esto va a disco.
+        self.recent = collections.deque(maxlen=RECENT_MAX)
         self._noted = {}
 
     # ------------------------------------------------------------------ util
@@ -287,11 +292,28 @@ class Agent:
             suspect = self._suspect(plate, ts) if new_text else False
             self.store.update_reading(p["id"], suspect=suspect, **row)
             p["good"] = not suspect
+            self._remember(p["id"], ts, p["good"], crop, scene, vr, row)
             return
         suspect = bool(plate) and fmt and self._suspect(plate, ts)
         rid = self.store.add_reading(self.cam.id, ts, suspect=suspect, ignored=None, **row)
+        self._remember(rid, ts, fmt and not suspect, crop, scene, vr, row)
         self.pass_ = {"id": rid, "last": ts, "plates": {plate} if plate else set(),
                       "good": fmt and not suspect}
+
+    def _remember(self, rid, ts, good, crop, scene, vr, row):
+        """Guarda la pasada en la lista en memoria del panel (sin texto de placa)."""
+        img = quality.thumb(crop) if crop else (quality.thumb(scene, vr) if scene and vr else None)
+        m = row["metrics"]
+        item = {"id": rid, "ts": ts, "good": bool(good), "plate_crop": bool(crop), "jpeg": img,
+                "ctx": row["ctx"], "h": row["h"], "problem": control.classify({"m": m}, self.rules),
+                "mean": m.get("mean"), "contrast": m.get("contrast"), "clip_hi": m.get("clip_hi")}
+        if self.recent and self.recent[-1]["id"] == rid:
+            self.recent[-1] = item  # la misma pasada, ahora con una lectura mejor
+        else:
+            self.recent.append(item)
+
+    def thumb(self, rid):
+        return next((r["jpeg"] for r in self.recent if r["id"] == rid), None)
 
     # ---------------------------------------------------------- escritura
     def apply(self, key, value, actor, exp_id=None):
@@ -510,6 +532,8 @@ class Agent:
                 return self.turn_on()
             if req["action"] == "off":
                 return self.turn_off("apagado desde el panel o la consola")
+            if req["action"] == "set":
+                return self.set_value(req["key"], req["value"])
             return self.try_value(req["key"], req["value"])
         self._run_request("backup_request", "backup_result", backup)
         self._run_request("auto_request", "auto_result", auto)
@@ -728,6 +752,44 @@ class Agent:
         self._start_step(ctx, "manual", self.params[key].get("role") or key, key, str(value),
                          control.summary(rows, self.rules), "agente")
         return f"Cambio aplicado: {key} = {value}. Se conserva solo si se lee claramente mejor."
+
+    def set_value(self, key, value):
+        """Ajuste manual desde el panel: la persona decide, asi que no se
+        juzga ni se revierte solo. Mismos limites que una regla; queda en la
+        bitacora y pasa al perfil del contexto actual. Las reglas siguen
+        activas despues (incluido el freno general)."""
+        from . import scenes
+        if not self.auto_on() or self.applied_ctx is None:
+            raise scenes.SceneError("el modo continuo no está encendido o todavía no aplicó el perfil")
+        if self.state("step"):
+            raise scenes.SceneError("hay un cambio en evaluación: esperar a que se decida")
+        if key not in self.params:
+            key = next((k for k, p in self.params.items() if p.get("role") == key), key)
+        bad = self.valid_value(key, value)
+        if bad:
+            raise scenes.SceneError(f"{key}: {bad}")
+        old = self.actual.get(key)
+        if old == str(value):
+            raise scenes.SceneError(f"ya vale {value}")
+        ctx = self.applied_ctx
+        role = self.params[key].get("role") or key
+        now = time.time()
+        sid = self.store.x("insert into steps (camera, ts, ended_ts, ctx, problem, actor, param, role,"
+                           " old_value, new_value, before, status, note) values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           self.cam.id, now, now, ctx, "manual", "manual", key, role, old, str(value),
+                           "{}", "kept", "fijado a mano desde el panel")
+        try:
+            self.apply(key, value, "manual", sid)
+        except isapi.IsapiError as e:
+            self.store.x("update steps set status='reverted', note=? where id=?",
+                         f"error al escribir: {e}"[:200], sid)
+            raise
+        self.read_current(force=True)
+        self.store.set_stable(self.cam.id, "ctx:" + ctx, self.current_hash, self._profile_now())
+        self.set_state("last_change_ts", time.time())
+        self.settle_until = time.time() + self._stab(role)
+        self.log(f"AJUSTE MANUAL {sid} [{ctx}] {role}: {old} -> {value}")
+        return f"Listo: {role} = {value}. Queda en el perfil de este contexto."
 
     def _start_step(self, ctx, problem, role, key, val, before, actor):
         old = self.actual.get(key)

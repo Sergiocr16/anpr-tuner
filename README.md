@@ -126,6 +126,13 @@ while pgrep -f "^python3 -I tuner.py run" >/dev/null; do sleep 1; done   # esper
 | `tuner.py resume` / `unlock` | Levanta una suspensión / quita el candado de contraseña |
 | `tuner.py rollback` | Emergencia, con el servicio detenido: cámara al respaldo y modo apagado |
 
+### Ajuste manual
+
+En el panel, tarjeta "Ajuste manual": fijar a mano cualquier parámetro
+verificado (escena, obturador, ganancia, luz IR…). Respeta los mismos límites
+que las reglas, queda en la bitácora y en el perfil del contexto actual. Solo
+con el modo continuo encendido, para que la cámara esté respaldada.
+
 ### Ajustar el criterio
 
 Todo lo que el servicio decide sale de [`reglas.yaml`](reglas.yaml): umbrales
@@ -179,10 +186,12 @@ sudo systemctl daemon-reload && sudo systemctl enable --now anpr-tuner
 | Reglas del control | `reglas.yaml` | Sí |
 | Base (números y bitácora), log y respaldos de la cámara | `data/` (permisos 700) | No |
 
-**No se guardan placas ni fotos.** De cada vehículo quedan solo números
-(brillo, contraste, si se leyó) durante 14 días. El texto de la placa se usa
-en memoria para detectar lecturas con un carácter equivocado y nunca se
-escribe. Nada se envía a servicios externos.
+**No se guardan placas ni fotos en disco.** De cada vehículo quedan solo
+números (brillo, contraste, si se leyó) durante 14 días. En memoria, el panel
+muestra las miniaturas de las últimas 8 pasadas para ver si la imagen mejora:
+cada vehículo nuevo saca al más viejo y al reiniciar se vacían. El texto de la
+placa se usa en memoria para detectar lecturas con un carácter equivocado y
+nunca se escribe. Nada se envía a servicios externos.
 
 El panel pide usuario y contraseña solo si se definen en `.env`. Solo publica
 la página; nunca la base, los XML de la cámara, los respaldos ni el log.

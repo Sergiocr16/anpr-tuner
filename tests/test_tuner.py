@@ -671,6 +671,52 @@ class TestAuto(unittest.TestCase):
                 with open(os.path.join(root, fn), "rb") as f:
                     self.assertNotIn(b"XYZ987", f.read(), fn)
 
+    def test_recent_passes_only_in_memory(self):
+        from anpr_tuner import engine
+        for i in range(engine.RECENT_MAX + 3):
+            self.at("XYZ987" if i % 2 else "", 1000 + i * 60)
+        rec = list(self.ag.recent)
+        self.assertEqual(len(rec), engine.RECENT_MAX)  # la mas nueva saca a la mas vieja
+        self.assertEqual(rec[-1]["ts"], 1000 + (engine.RECENT_MAX + 2) * 60)
+        self.assertTrue(rec[-2]["good"] and rec[-2]["plate_crop"])
+        self.assertTrue(self.ag.thumb(rec[-2]["id"]).startswith(b"\xff\xd8"))
+        self.assertIsNone(self.ag.thumb(rec[0]["id"] - 1))  # ya desplazada
+        for r in rec:  # numeros y miniatura, nunca el texto
+            self.assertNotIn("XYZ987", repr({k: v for k, v in r.items() if k != "jpeg"}))
+        for root, _, files in os.walk(self.tmp):
+            for fn in files:
+                self.assertFalse(fn.lower().endswith((".jpg", ".jpeg")), fn)
+
+    def test_same_pass_keeps_one_recent_entry(self):
+        self.at("", 1000)
+        self.at("XYZ987", 1002)
+        self.at("XYZ987", 1003)
+        self.assertEqual(len(self.ag.recent), 1)
+        self.assertTrue(self.ag.recent[-1]["good"])
+
+    def test_manual_set_is_kept_and_logged(self):
+        self.start()
+        g0 = self.gain()
+        new = str(int(g0) + 10)
+        msg = self.ag.set_value("gain", new)
+        self.assertIn("Listo", msg)
+        self.assertEqual(self.gain(), new)
+        st = self.steps()[-1]
+        self.assertEqual((st["status"], st["actor"], st["problem"], st["new_value"]),
+                         ("kept", "manual", "manual", new))
+        self.assertIsNone(self.store.get_state("cam1", "step"))  # no queda en evaluacion
+        _, prof = self.store.stable("cam1", "ctx:dia")
+        self.assertIn(new, prof.values())
+        from anpr_tuner import scenes
+        with self.assertRaises(scenes.SceneError):
+            self.ag.set_value("gain", "100000")  # fuera de rango
+        with self.assertRaises(scenes.SceneError):
+            self.ag.set_value("exposure_time", "1/25")  # mas lento que el tope de cameras.yaml
+        self.ag.turn_off("fin")
+        self.assertEqual(self.gain("backlight"), self.gain("backlight"))
+        with self.assertRaises(scenes.SceneError):
+            self.ag.set_value("gain", new)  # apagado: no se toca la camara
+
     def at(self, plate, ts):
         ev = self.event(plate)
         ev["received_ts"] = ts
@@ -752,6 +798,22 @@ class TestAuto(unittest.TestCase):
             self.assertEqual(post("/api/auto/apagar?camara=cam1"), 403)  # sin cabecera
             self.assertEqual(post("/api/auto/encender?camara=cam1", H), 409)  # ya encendido
             self.assertEqual(post("/api/respaldo/crear?camara=cam1", H), 409)
+            self.assertIn("Últimas placas", page)
+            self.assertIn("Ajuste manual", page)
+            self.assertLess(page.index("Bitácora de cambios"), page.index("Ajustes de este contexto"))
+            self.assertEqual(post("/api/camara/ajustar?camara=cam1&key=gain&value=30"), 403)
+            self.assertEqual(post("/api/camara/ajustar?camara=cam1&key=gain", H), 400)
+            self.assertEqual(post("/api/camara/ajustar?camara=cam1&key=gain&value=30", H), 200)
+            self.assertEqual(self.store.get_state("cam1", "auto_request")["action"], "set")
+            self.store.set_state("cam1", "auto_request", None)
+            self.at("XYZ987", time.time())
+            rid = self.ag.recent[-1]["id"]
+            img = urllib.request.urlopen(f"{base}/api/placa?camara=cam1&n={rid}")
+            self.assertEqual(img.headers["Content-Type"], "image/jpeg")
+            self.assertIn(f"api/placa?camara=cam1&amp;n={rid}".replace("&amp;", "&"),
+                          urllib.request.urlopen(base + "/").read().decode())
+            with self.assertRaises(urllib.error.HTTPError):
+                urllib.request.urlopen(f"{base}/api/placa?camara=cam1&n=999999")
             self.assertEqual(post("/api/auto/apagar?camara=cam1", H), 200)
             self.assertEqual(self.store.get_state("cam1", "auto_request")["action"], "off")
             for bad in ("/tuner.db", "/cam1/verified_params.json", "/../.env", "/cam1/respaldos"):

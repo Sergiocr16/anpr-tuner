@@ -65,9 +65,12 @@ usuario, nunca un experimento. **Nunca** activar el relé para probar.
   se pudo juzgar, se deshace. Un error de comunicación al escribir suspende el
   servicio y devuelve la cámara a su respaldo.
 - **Ni placas ni fotos en disco.** De cada vehículo se guardan solo números
-  (tabla `readings`). El texto de la placa vive en memoria 24 h para detectar
-  lecturas a un carácter de otra. No agregar nada que escriba texto de placa,
-  recortes, capturas ni eventos crudos. Nada sale a servicios externos.
+  (tabla `readings`). En memoria viven dos cosas: el texto de la placa 24 h
+  (para detectar lecturas a un carácter de otra) y las miniaturas de las
+  últimas 8 pasadas (`Agent.recent`, tarjeta "Últimas placas" del panel; la
+  nueva saca a la más vieja y se vacían al reiniciar). No agregar nada que
+  escriba texto de placa, recortes, capturas ni eventos crudos. Nada sale a
+  servicios externos. El agente (Claude) no abre esas miniaturas.
 - **Credenciales solo en `.env`** (600, gitignoreado), nunca en logs, HTML,
   commits ni mensajes.
 - Código y comentarios en **español**, sin tildes en los comentarios de
@@ -158,8 +161,13 @@ queda solo.
 - `127.0.0.1:8090`. Login básico **opcional**: solo si `PANEL_USER`/`PANEL_PASS`
   están definidos en `.env` (vacíos = uso local sin login). Exponerlo por
   RemoteIoT sin definirlos lo deja abierto.
-- Solo sirve `/`, `/api/estado` y `/static/aditum-logo.png`. Nunca
-  `tuner.db`, XML, respaldos, el log ni `.env`. No hay fotos que servir.
+- Solo sirve `/`, `/api/estado`, `/api/placa` (miniatura en memoria de una de
+  las últimas pasadas) y `/static/aditum-logo.png`. Nunca `tuner.db`, XML,
+  respaldos, el log ni `.env`.
+- **Ajuste manual** (`POST /api/camara/ajustar`, `Agent.set_value`): fija un
+  parámetro verificado con los mismos límites que una regla. No se juzga ni se
+  revierte solo; queda en el perfil del contexto y en la bitácora (actor
+  `manual`). Solo con el modo continuo encendido (cámara respaldada).
 - Los POST exigen la cabecera `X-Requested-With: anpr-tuner` (protección CSRF).
 - Para verlo de forma remota se usa un mapeo TCP **aparte** de RemoteIoT hacia
   el 8090. No tocar el servicio HTTP de RemoteIoT ni el nginx de aditum-gate:
