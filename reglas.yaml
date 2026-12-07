@@ -22,15 +22,21 @@ escenas:
 
 medicion:
   pasada_s: 8              # eventos seguidos a menos de esto son el mismo vehiculo (cuenta una vez)
-  ventana: 6               # ultimas lecturas en carril que se evaluan
-  minimo: 4                # con menos no se decide nada
+  # Solo cuentan las lecturas donde se ve la placa (traen recorte): un
+  # vehiculo sin placa detectada no dice si estaba quemada u oscura.
+  # 2026-12-07, Salida de dia con escena normal: brillo 40-60 (con backlight
+  # 84-90) y 2 de 4 placas oscuras; con 4 de 6 no reaccionaba. El criterio es
+  # corregir apenas la placa se ve mal de forma repetida, no esperar a que
+  # deje de leerse.
+  ventana: 4               # ultimas lecturas con placa visible que se evaluan
+  minimo: 3                # con menos no se decide nada
   vigencia_min: 120        # lecturas mas viejas que esto no cuentan
-  fraccion: 0.6            # parte de la ventana con el mismo problema para actuar
+  fraccion: 0.5            # parte de la ventana con el mismo problema para actuar
   quemada:                 # placa sobreexpuesta (recorte de la placa leida)
     clip_hi: 0.08          # fraccion de pixeles >=250
     mean: 190              # brillo medio
   oscura:
-    mean: 55
+    mean: 60               # era 55: placas en 55-60 se veian oscuras en el panel
   # Vehiculos sin placa detectada no traen recorte: se mide la zona central
   # baja del vehiculo en la foto completa. Se registra siempre; solo decide si
   # usar_zona es true (pendiente de validar con datos: de noche los faros

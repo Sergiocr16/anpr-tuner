@@ -92,6 +92,15 @@ def classify(r, rules):
     return None
 
 
+def measurable(r, rules):
+    """True si de esta lectura se puede decir como se ve la placa: trae recorte
+    (o zona del vehiculo, si usar_zona). Un vehiculo sin placa detectada no
+    dice nada sobre quemada/oscura y no debe diluir la cuenta."""
+    m = r.get("m") or {}
+    return m.get("mean") is not None or bool(
+        rules["medicion"].get("usar_zona") and m.get("zone_mean") is not None)
+
+
 def _median(v):
     v = sorted(x for x in v if x is not None)
     if not v:
@@ -105,9 +114,10 @@ def summary(rows, rules, problem=None):
     n = len(rows)
     ok = sum(1 for r in rows if good(r))
     kinds = [classify(r, rules) for r in rows]
-    out = {"n": n, "ok": ok, "rate": round(ok / n, 3) if n else None,
-           "quemada": round(kinds.count("quemada") / n, 3) if n else 0.0,
-           "oscura": round(kinds.count("oscura") / n, 3) if n else 0.0}
+    seen = sum(1 for r in rows if measurable(r, rules))  # lecturas donde se ve la placa
+    out = {"n": n, "ok": ok, "rate": round(ok / n, 3) if n else None, "seen": seen,
+           "quemada": round(kinds.count("quemada") / seen, 3) if seen else 0.0,
+           "oscura": round(kinds.count("oscura") / seen, 3) if seen else 0.0}
     for k in ("mean", "clip_hi", "contrast", "sharp"):
         med = _median([(r.get("m") or {}).get(k) for r in rows])
         if med is not None:
@@ -121,7 +131,8 @@ def assess(rows, rules):
     """rows: lecturas en carril desde el ultimo cambio, la mas nueva al final.
     Devuelve (problema o None, resumen de la ventana que lo justifica)."""
     md = rules["medicion"]
-    win = rows[-md["ventana"]:]
+    # ultimas `ventana` lecturas en las que se ve la placa (las sin recorte no cuentan)
+    win = [r for r in rows if measurable(r, rules)][-md["ventana"]:]
     if len(win) >= md["minimo"]:
         s = summary(win, rules)
         for prob in ("quemada", "oscura"):

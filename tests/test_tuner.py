@@ -403,7 +403,13 @@ class TestControl(unittest.TestCase):
         self.assertEqual(control.assess([self.rd()] * 6, self.rules)[0], None)
         self.assertEqual(control.assess([self.rd(mean=230, clip=0.3)] * 6, self.rules)[0], "quemada")
         self.assertEqual(control.assess([self.rd(mean=30)] * 6, self.rules)[0], "oscura")
-        self.assertEqual(control.assess([self.rd(mean=230)] * 3, self.rules)[0], None)  # pocas lecturas
+        self.assertEqual(control.assess([self.rd(mean=230)] * 2, self.rules)[0], None)  # pocas lecturas
+        # los vehiculos sin placa detectada no diluyen: 2 oscuras de 4 visibles ya es un problema
+        mix = [self.rd(ok=False, mean=None)] * 2 + [self.rd(mean=62), self.rd(mean=42),
+                                                    self.rd(mean=61), self.rd(mean=40)]
+        prob, sm = control.assess(mix, self.rules)
+        self.assertEqual((prob, sm["seen"], sm["oscura"]), ("oscura", 4, 0.5))
+        self.assertEqual(control.assess([self.rd(mean=62)] * 3 + [self.rd(mean=40)], self.rules)[0], None)
         prob, s = control.assess([self.rd(ok=False, mean=None)] * 9 + [self.rd()] * 3, self.rules)
         self.assertEqual((prob, s["ok"], s["n"]), ("sin_lectura", 3, 12))
 
