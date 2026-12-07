@@ -65,7 +65,12 @@ juicio:
   lecturas: 8              # lecturas despues del cambio para juzgarlo
   espera_max_min: 180      # sin suficientes lecturas en este tiempo: se revierte
   mejora_defecto: 0.25     # baja minima de la fraccion con el problema
-  conservar_p: 0.35        # P(lee mejor) minima para conservar un cambio que quito el defecto
+  # P(lee mejor) minima para conservar un cambio que quito el defecto. Era
+  # 0.35: con el antes perfecto nunca alcanzaba. 2026-12-07 17:35, Salida de
+  # noche, paso 19 (ganancia 20->30): oscura 50% -> 0% y lectura 20/20 -> 8/8,
+  # P 0.30 -> revertido. Con 0.20: 20/20->8/8 (0.30) y 19/20->7/8 (0.21) se
+  # conservan; 20/20->7/8 (0.08) y 16/20->5/8 (0.16) se revierten.
+  conservar_p: 0.20
   corte_p: 0.05            # P(lee mejor) tan baja con >=4 lecturas: revertir ya
   exploracion_conservar_p: 0.85   # sin_lectura y pruebas del agente: solo si lee claramente mejor
   exploracion_revertir_p: 0.25
