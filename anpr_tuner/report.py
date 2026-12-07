@@ -15,23 +15,24 @@ from .engine import overview
 CTX_LABEL = {"dia": "Día", "noche": "Noche (infrarrojo)"}
 PROBLEM_LABEL = {"quemada": "Placa quemada", "oscura": "Placa oscura", "sin_lectura": "Lectura baja",
                  "manual": "Ajuste a mano", "freno": "Freno general"}
-VAL_LABEL = {"true": "Encendido", "false": "Apagado", "auto": "Automático", "manual": "Manual",
-             "AUTO": "Automático", "MANUAL": "Manual", "close": "Apagado", "open": "Encendido",
-             "day": "Día (color)", "night": "Noche (infrarrojo)", "schedule": "Por horario",
-             "eventTrigger": "Por evento", "videoAuto": "Automático por video", "irLight": "Infrarroja",
-             "general": "General", "advanced": "Avanzada", "outdoor": "Exterior", "indoor": "Interior",
-             "normal": "Normal (básica)", "backlight": "Contraluz", "frontlight": "Luz de frente",
-             "lowIllumination": "Poca luz", "custom1": "Personalizada 1", "custom2": "Personalizada 2",
+# Nombres y valores de los ajustes en ingles, como los muestra la camara
+VAL_LABEL = {"true": "ON", "false": "OFF", "auto": "Auto", "manual": "Manual",
+             "AUTO": "Auto", "MANUAL": "Manual", "close": "OFF", "open": "ON",
+             "day": "Day", "night": "Night", "schedule": "Scheduled",
+             "eventTrigger": "Event Trigger", "videoAuto": "Auto (video)", "irLight": "IR Light",
+             "general": "Normal Mode", "advanced": "Expert Mode", "outdoor": "Outdoor", "indoor": "Indoor",
+             "normal": "Normal", "backlight": "Back Light", "frontlight": "Front Light",
+             "lowIllumination": "Low Illumination", "custom1": "Custom 1", "custom2": "Custom 2",
              "pIris-General": "P-Iris"}
 # Ajuste manual: grupos en el orden en que se suelen tocar; (titulo, roles, abierto)
 MANUAL_GROUPS = [
-    ("Escena y exposición", ["scene", "exposure_mode", "exposure_time", "gain", "iris_mode", "iris",
-                             "auto_iris_level"], True),
-    ("Luz infrarroja", ["supplement_light", "supplement_light_mode", "ir_brightness", "ir_brightness_low"], True),
-    ("Brillo y contraluz", ["brightness", "contrast", "wdr_level", "hlc", "hlc_level", "overexpose_suppress"], False),
-    ("Nitidez, ruido y color", ["sharpness", "dnr_mode", "dnr_level", "dehaze", "dehaze_level", "saturation",
-                                "gray_scale"], False),
-    ("Cambio día / noche", ["day_night", "day_night_sensitivity", "day_night_delay"], False),
+    ("Scene & Exposure", ["scene", "exposure_mode", "exposure_time", "gain", "iris_mode", "iris",
+                          "auto_iris_level"], True),
+    ("Supplement Light", ["supplement_light", "supplement_light_mode", "ir_brightness", "ir_brightness_low"], True),
+    ("Image & Backlight", ["brightness", "contrast", "wdr_level", "hlc", "hlc_level", "overexpose_suppress"], False),
+    ("Sharpness, Noise & Color", ["sharpness", "dnr_mode", "dnr_level", "dehaze", "dehaze_level", "saturation",
+                                  "gray_scale"], False),
+    ("Day/Night Switch", ["day_night", "day_night_sensitivity", "day_night_delay"], False),
 ]
 ROLE_HELP = {
     "scene": "Juego completo de ajustes de la cámara. Cada escena guarda los suyos.",
@@ -49,23 +50,23 @@ ROLE_HELP = {
     "day_night": "Cuándo pasa la cámara de color a infrarrojo.",
 }
 ROLE_LABEL = {
-    "zoom": "Zoom", "focus": "Enfoque", "focus_mode": "Modo de enfoque",
-    "exposure_time": "Exposición (obturador)", "exposure_mode": "Modo de exposición",
-    "gain": "Ganancia", "gain_limit": "Límite de ganancia", "iris": "Iris",
-    "wdr": "WDR", "wdr_level": "Nivel WDR", "hlc_level": "HLC", "blc": "BLC",
-    "brightness": "Brillo", "contrast": "Contraste", "sharpness": "Nitidez",
-    "space_dnr": "Reducción de ruido espacial", "time_dnr": "Reducción de ruido temporal",
-    "dnr_level": "Reducción de ruido", "day_night": "Día/noche",
-    "day_night_sensitivity": "Sensibilidad día/noche", "supplement_light": "Luz suplementaria",
-    "ir_brightness": "Luz IR", "supplement_light_mode": "Modo de luz suplementaria",
-    "resolution_width": "Resolución", "fps": "Cuadros por segundo",
-    "bitrate": "Tasa de bits", "quality": "Calidad de video",
-    "scene_schedule": "Horario de escenas", "scene": "Escena",
-    "hlc": "HLC (luces fuertes)", "overexpose_suppress": "Supresión de sobreexposición",
-    "dnr_mode": "Modo de reducción de ruido", "ir_brightness_low": "Luz IR (haz bajo)",
-    "dehaze": "Antiniebla", "dehaze_level": "Nivel antiniebla", "auto_iris_level": "Nivel de iris automático",
-    "iris_mode": "Modo de iris", "saturation": "Saturación", "gray_scale": "Escala de grises",
-    "day_night_delay": "Demora día/noche", "perfil": "Perfil completo",
+    "zoom": "Zoom", "focus": "Focus", "focus_mode": "Focus Mode",
+    "exposure_time": "Exposure Time", "exposure_mode": "Exposure Mode",
+    "gain": "Gain", "gain_limit": "Gain Limit", "iris": "Iris",
+    "wdr": "WDR", "wdr_level": "WDR Level", "hlc_level": "HLC Level", "blc": "BLC",
+    "brightness": "Brightness", "contrast": "Contrast", "sharpness": "Sharpness",
+    "space_dnr": "Space DNR Level", "time_dnr": "Time DNR Level",
+    "dnr_level": "Noise Reduction Level", "day_night": "Day/Night Switch",
+    "day_night_sensitivity": "Day/Night Sensitivity", "supplement_light": "Supplement Light",
+    "ir_brightness": "IR Light Brightness (High Beam)", "supplement_light_mode": "Light Brightness Control",
+    "resolution_width": "Resolution", "fps": "Frame Rate",
+    "bitrate": "Bitrate", "quality": "Video Quality",
+    "scene_schedule": "Scene Schedule", "scene": "Scene",
+    "hlc": "HLC", "overexpose_suppress": "Overexposure Suppression",
+    "dnr_mode": "Digital Noise Reduction", "ir_brightness_low": "IR Light Brightness (Low Beam)",
+    "dehaze": "Defog", "dehaze_level": "Defog Level", "auto_iris_level": "Auto Iris Level",
+    "iris_mode": "Iris Mode", "saturation": "Saturation", "gray_scale": "Gray Scale",
+    "day_night_delay": "Day/Night Filtering Time", "perfil": "Perfil completo",
 }
 TRASH = ('<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>')
 SCHEDULE_LABEL = {"disable": "desactivado", "month": "activo (por mes)"}
@@ -236,9 +237,19 @@ details.tool>.inner{margin-top:16px}
 .hold-pick{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:12px;font-size:13.5px;font-weight:700;color:var(--ink)}
 .hold-pick select{min-height:40px;flex:1 1 140px;max-width:220px;padding:0 10px;border:1px solid var(--line-2);border-radius:10px;background:#fff;font:inherit;font-weight:600;color:var(--ink)}
 .watch.hold{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.live-plates{min-width:0}
 @media(min-width:1000px){
 .livegrid{grid-template-columns:minmax(0,1fr) 400px;align-items:start}
+.live-main,.live-plates{grid-column:1}
+.live-side{grid-column:2;grid-row:1 / span 2}
 .live-side{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow-y:auto;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:#fbfcfe}
+}
+@media(min-width:1400px){
+.livegrid:has(.live-plates){grid-template-columns:minmax(0,1fr) 190px 400px}
+.live-plates{grid-column:2;grid-row:1;position:sticky;top:12px}
+.live-side{grid-column:3;grid-row:1}
+.live-plates .plates.line{flex-direction:column;overflow-x:hidden;overflow-y:auto;max-height:calc(100vh - 60px);padding:0 4px 0 0}
+.live-plates .plates.line .plate{flex:none}
 }
 .snap{background:#0d1b2a;border-radius:12px;overflow:hidden}
 .snap-view{position:relative;aspect-ratio:16/9;max-height:70vh;margin:0 auto}
@@ -797,8 +808,8 @@ def recent_html(cam, status, tool="", watch=""):
                  f"<div class=p-num>{' · '.join(nums) or '—'}</div>{chg}</div>")
     # Con el ajuste manual abierto la tira va en una sola linea debajo de la
     # imagen de la camara (y la grilla de arriba se oculta por CSS).
-    strip = ("<div class=t-label style='margin-top:14px'>Últimas placas</div>"
-             "<div class='plates line'>" + "".join(items) + "</div>")
+    strip = ("<div class=live-plates><div class=t-label>Últimas placas</div>"
+             "<div class='plates line'>" + "".join(items) + "</div></div>")
     h.append("<div class=plates>" + "".join(items) + "</div>"
              + tool.replace("<!--placas-->", strip) + "</section>")
     return "".join(h)
@@ -882,7 +893,7 @@ def manual_html(cam, params_meta, profile, on, ctx=None, hold=None):
          f"<button type=button data-snap-live>Ver en vivo</button></div></div>"
          f"<p class=t-sub style='margin:8px 0 0'>Tres o cuatro imágenes por segundo durante 2 minutos; después queda "
          f"en pausa hasta tocar <b>Ver en vivo</b> otra vez; en pausa se renueva cada 15 segundos. No se guarda nada.</p>"
-         f"<!--placas--></div>"
+         f"</div><!--placas-->"
          f"<div class=live-side id='mn-{cid}'><h3>Ajuste manual</h3>"
          f"<p class=t-sub>Mueve un control y toca <b>Aplicar</b>: va a la cámara y queda en la bitácora.{where}</p>"]
     if not on or not profile:
