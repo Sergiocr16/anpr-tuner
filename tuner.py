@@ -383,7 +383,8 @@ class PanelHandler(http.server.BaseHTTPRequestHandler):
             return self._send(200, json.dumps(body), "application/json")
         if path == "/api/captura":
             # foto del momento para el ajuste manual: se pide a la camara y no se guarda
-            data = self.server.snapshot((urllib.parse.parse_qs(query).get("camara") or [""])[0])
+            q = urllib.parse.parse_qs(query)
+            data = self.server.snapshot((q.get("camara") or [""])[0], live=bool(q.get("vivo")))
             if not data:
                 return self._send(502, "sin imagen")
             return self._send(200, data, "image/jpeg")
@@ -601,27 +602,33 @@ def start_panel(s, env, store, cams, bind, port, agents=None):
         return ag.thumb(rid) if ag else None
     srv.thumb = thumb
 
-    snaps, snap_lock = {}, threading.Lock()
+    snaps, snap_clients, snap_lock = {}, {}, threading.Lock()
 
-    def snapshot(cam_id):
+    def snapshot(cam_id, live=False):
         """Foto actual de la camara, reducida, solo en memoria. Cliente propio
-        (no comparte sesion con el motor) y una consulta cada 3 s como mucho."""
+        (no comparte sesion con el motor), reutilizado mientras no cambien las
+        credenciales. Normal: una consulta cada 3 s como mucho; "en vivo" (2
+        cuadros por segundo desde el panel): una cada 0.4 s y mas chica."""
         from anpr_tuner import quality
         cam = next((c for c in cams if c.id == cam_id), None)
         if cam is None:
             return None
         with snap_lock:
-            at, data = snaps.get(cam_id, (0, None))
-            if time.time() - at < 3:
+            at, data, was_live = snaps.get(cam_id, (0, None, False))
+            if time.time() - at < (0.4 if live else 3) and (was_live == live or live):
                 return data
             data = None
             try:
-                r = client_for(s, current_env(), cam).get(discovery.SNAPSHOT, timeout=(3, 8))
+                e = current_env()
+                sig = tuple(e.get(f"{cam.env_prefix}_{k}") for k in ("HOST", "USER", "PASS", "SCHEME"))
+                if snap_clients.get(cam_id, (None,))[0] != sig:
+                    snap_clients[cam_id] = (sig, client_for(s, e, cam))
+                r = snap_clients[cam_id][1].get(discovery.SNAPSHOT, timeout=(3, 8))
                 if r.status_code == 200 and r.content[:3] == b"\xff\xd8\xff":
-                    data = quality.thumb(r.content, width=1280)
+                    data = quality.thumb(r.content, width=960 if live else 1280)
             except Exception:
-                pass
-            snaps[cam_id] = (time.time(), data)
+                snap_clients.pop(cam_id, None)
+            snaps[cam_id] = (time.time(), data, live)
             return data
     srv.snapshot = snapshot
 

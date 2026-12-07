@@ -224,6 +224,9 @@ details.tool>.inner{margin-top:16px}
 .snap-bar{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 12px;background:#132337}
 .snap-bar .t-sub{color:#c3cede;margin:0}
 .snap-bar button{min-height:36px;padding:0 14px;font-size:13.5px;background:#fff;color:var(--ink);border:0;box-shadow:none}
+.snap-btns{display:flex;gap:8px}
+.snap-bar button.on{background:var(--err);color:#fff}
+.snap.live{box-shadow:0 0 0 3px var(--err)}
 .tbl-wrap.scroll{max-height:330px;overflow:auto}
 .tbl-wrap.scroll th{position:sticky;top:0;z-index:1}
 @media(max-width:760px){.ctl{grid-template-columns:1fr}.ctl .c-act{justify-content:flex-start;display:none}.ctl.dirty .c-act{display:flex}}
@@ -452,30 +455,66 @@ document.addEventListener('click', e => {
   }
 });
 // ----- imagen actual de la camara: solo se pide con el ajuste manual abierto
-const snapLast = {};
-async function snapLoad(){
-  for (const box of document.querySelectorAll('details[open] .snap')) {
-    const url = box.dataset.snap, img = box.querySelector('img'), msg = box.querySelector('.snap-msg');
-    if (snapLast[url]) { img.src = snapLast[url].src; img.hidden = false; msg.hidden = true;
-                         box.querySelector('[data-snap-at]').textContent = snapLast[url].at; }
-    try {
-      const r = await fetch(url + '&t=' + Date.now());
-      if (!r.ok) throw 0;
-      const src = URL.createObjectURL(await r.blob());
-      if (snapLast[url]) URL.revokeObjectURL(snapLast[url].src);
-      snapLast[url] = {src, at: 'Imagen de las ' + new Date().toLocaleTimeString()};
-      document.querySelectorAll('.snap[data-snap="' + url + '"]').forEach(b => {
-        const i = b.querySelector('img');
-        i.src = src; i.hidden = false; b.querySelector('.snap-msg').hidden = true;
-        b.querySelector('[data-snap-at]').textContent = snapLast[url].at;
-      });
-    } catch (e) {
-      if (!snapLast[url]) msg.textContent = 'No se pudo obtener la imagen de la cámara.';
-      else box.querySelector('[data-snap-at]').textContent = snapLast[url].at + ' (no se pudo renovar)';
+const snapLast = {}, snapLive = {};
+const LIVE_MS = 500, LIVE_MAX = 120000;  // 2 cuadros por segundo, se apaga solo a los 2 minutos
+function snapPaint(url){
+  const last = snapLast[url], until = snapLive[url] || 0, left = Math.max(0, until - Date.now());
+  document.querySelectorAll('.snap[data-snap="' + url + '"]').forEach(b => {
+    if (last) {
+      const i = b.querySelector('img');
+      if (i.src !== last.src) i.src = last.src;
+      i.hidden = false; b.querySelector('.snap-msg').hidden = true;
+      b.querySelector('[data-snap-at]').textContent = last.at;
     }
+    const lv = b.querySelector('[data-snap-live]');
+    lv.textContent = left ? 'Detener (' + Math.floor(left / 60000) + ':' +
+      String(Math.floor(left % 60000 / 1000)).padStart(2, '0') + ')' : 'Ver en vivo';
+    lv.classList.toggle('on', !!left);
+    b.classList.toggle('live', !!left);
+  });
+}
+async function snapFetch(url, live){
+  try {
+    const r = await fetch(url + (live ? '&vivo=1' : '') + '&t=' + Date.now());
+    if (!r.ok) throw 0;
+    const src = URL.createObjectURL(await r.blob()), old = snapLast[url];
+    snapLast[url] = {src, at: (live ? 'En vivo · ' : 'Imagen de las ') + new Date().toLocaleTimeString()};
+    snapPaint(url);
+    if (old) setTimeout(() => URL.revokeObjectURL(old.src), 1000);
+    return true;
+  } catch (e) {
+    document.querySelectorAll('.snap[data-snap="' + url + '"]').forEach(b => {
+      if (!snapLast[url]) b.querySelector('.snap-msg').textContent = 'No se pudo obtener la imagen de la cámara.';
+      else b.querySelector('[data-snap-at]').textContent = snapLast[url].at + ' (sin respuesta de la cámara)';
+    });
+    return false;
   }
 }
-document.addEventListener('click', e => { if (e.target.closest('[data-snap-go]')) snapLoad(); });
+function snapOpen(url){
+  return !!document.querySelector('details[open] .snap[data-snap="' + url + '"]');
+}
+async function snapLoad(){
+  const urls = new Set([...document.querySelectorAll('details[open] .snap')].map(b => b.dataset.snap));
+  for (const url of urls) { snapPaint(url); if (!snapLive[url]) await snapFetch(url, false); }
+}
+async function snapLiveRun(url){
+  if (snapLive[url]) { snapLive[url] = 0; snapPaint(url); return; }  // segundo clic: detener
+  snapLive[url] = Date.now() + LIVE_MAX;
+  let fails = 0;
+  while (snapLive[url] > Date.now() && snapOpen(url) && !document.hidden && fails < 5) {
+    const t0 = Date.now();
+    fails = (await snapFetch(url, true)) ? 0 : fails + 1;
+    await new Promise(z => setTimeout(z, Math.max(0, LIVE_MS - (Date.now() - t0))));
+  }
+  snapLive[url] = 0;
+  snapPaint(url);
+}
+document.addEventListener('click', e => {
+  const box = e.target.closest('.snap');
+  if (!box) return;
+  if (e.target.closest('[data-snap-live]')) snapLiveRun(box.dataset.snap);
+  else if (e.target.closest('[data-snap-go]')) snapFetch(box.dataset.snap, false);
+});
 document.addEventListener('toggle', e => { if (e.target.open && e.target.querySelector('.snap')) snapLoad(); }, true);
 // ----- secciones plegables: recuerdan si estaban abiertas
 function foldsApply(){
@@ -707,9 +746,11 @@ def manual_html(cam, params_meta, profile, on, ctx=None):
          f"<div class=inner><div class=snap data-snap='api/captura?camara={cid}'>"
          f"<img alt='Imagen actual de la cámara' hidden><div class=snap-msg>Cargando la imagen de la cámara…</div>"
          f"<div class=snap-bar><span class=t-sub data-snap-at></span>"
-         f"<button type=button class=ghost data-snap-go>Actualizar imagen</button></div></div>"
+         f"<span class=snap-btns><button type=button data-snap-go>Actualizar imagen</button>"
+         f"<button type=button data-snap-live>Ver en vivo</button></span></div></div>"
          f"<p class=sub style='margin-top:14px'>La imagen es una foto del momento (no se guarda) y se "
-         f"renueva sola cada pocos segundos mientras esto esté abierto. Mueve un control y aparece "
+         f"renueva sola cada pocos segundos mientras esto esté abierto. <b>Ver en vivo</b> la renueva "
+         f"dos veces por segundo durante 2 minutos. Mueve un control y aparece "
          f"<b>Aplicar</b>: el cambio va a la cámara, queda en la bitácora y en el perfil del contexto "
          f"actual.{where} Las reglas siguen activas: si después se lee peor pueden volver a moverlo.</p>"]
     if not on or not profile:

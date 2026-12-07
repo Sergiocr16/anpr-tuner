@@ -190,7 +190,10 @@ def thumb(jpeg, vrect=None, width=360):
     recorta la mitad baja del vehiculo en la foto completa: es lo que se
     muestra cuando la camara no detecto placa y no mando recorte."""
     try:
-        im = Image.open(io.BytesIO(jpeg)).convert("RGB")
+        im = Image.open(io.BytesIO(jpeg))
+        if vrect is None:
+            im.draft("RGB", (width, width))  # decodifica ya reducida: mucho mas rapido en la Pi
+        im = im.convert("RGB")
         if vrect is not None:
             x, y, w, h = (float(vrect[k]) for k in ("X", "Y", "width", "height"))
             W, H = im.size

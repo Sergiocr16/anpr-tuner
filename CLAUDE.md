@@ -163,7 +163,7 @@ queda solo.
   RemoteIoT sin definirlos lo deja abierto.
 - Solo sirve `/`, `/api/estado`, `/api/placa` (miniatura en memoria de una de
   las últimas pasadas), `/api/captura` (foto del momento para el ajuste
-  manual: se pide a la cámara con un cliente propio, como mucho una cada 3 s,
+  manual: se pide a la cámara con un cliente propio, como mucho una cada 3 s; con "Ver en vivo", 2 por segundo durante 2 minutos,
   y no se guarda) y `/static/aditum-logo.png`. Nunca `tuner.db`, XML,
   respaldos, el log ni `.env`.
 - **Ajuste manual** (botón dentro de la tarjeta "Últimas placas";

@@ -790,7 +790,8 @@ class TestAuto(unittest.TestCase):
         e["__path__"] = env
         srv = tuner.start_panel(self.s, e, self.store, [self.cam], "127.0.0.1", 0, [self.ag])
         shots = []
-        srv.snapshot = lambda cid: shots.append(cid) or (jpeg(64, 36) if cid == "cam1" else None)
+        srv.snapshot = lambda cid, live=False: shots.append((cid, live)) or (
+            jpeg(64, 36) if cid == "cam1" else None)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         base = f"http://127.0.0.1:{srv.server_address[1]}"
         try:
@@ -803,6 +804,10 @@ class TestAuto(unittest.TestCase):
             self.assertEqual(cap.headers["Content-Type"], "image/jpeg")
             with self.assertRaises(urllib.error.HTTPError):
                 urllib.request.urlopen(base + "/api/captura?camara=otra")
+            urllib.request.urlopen(base + "/api/captura?camara=cam1&vivo=1")
+            self.assertEqual(shots[0], ("cam1", False))
+            self.assertEqual(shots[-1], ("cam1", True))
+            self.assertIn("data-snap-live", page)
             self.assertIn("Apagar modo continuo", page)
             self.assertIn("Bitácora de cambios", page)
             self.assertIn("Placa quemada", page)
