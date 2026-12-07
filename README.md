@@ -145,14 +145,28 @@ un mapeo **TCP** hacia `127.0.0.1:8090`, aparte de cualquier otro servicio
 del equipo. **Antes, definí `PANEL_USER` y `PANEL_PASS`** en `.env`: sin ellos
 el panel queda abierto a cualquiera con el enlace. Va sin cifrar.
 
-### Como servicio (requiere sudo)
+### Con aditum-gate (arranque y actualización automáticos)
+
+aditum-gate trae un proceso PM2 `anpr-tuner` que mantiene corriendo este
+servicio mientras **ANPR esté activo** en su configuración, también después
+de un reinicio de la Pi. Si ANPR se apaga, lo detiene y las cámaras vuelven a
+su respaldo. Su actualización automática (cada 15 min) clona este repo al
+lado de aditum-gate si falta y lo mantiene al día con `main`: corre los tests
+y, si fallan, se queda con la versión anterior.
+
+- El token de GitHub del equipo debe poder leer también este repo.
+- Una Pi con cambios locales o en otra rama no se actualiza sola.
+- La vista de Salud de aditum-gate muestra el servicio y su puerto (8090).
+  Sin `PANEL_USER`/`PANEL_PASS` el panel solo abre desde la propia Pi; con
+  ellos, desde la red.
+- `cameras.yaml` y `.env` son de cada instalación: hay que crearlos una vez.
+
+### Sin aditum-gate (requiere sudo)
 
 ```bash
 sudo cp deploy/anpr-tuner.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now anpr-tuner
 ```
-
-Sin esto, el servicio no arranca solo después de un reinicio de la Pi.
 
 ## Datos y privacidad
 

@@ -2,9 +2,28 @@
 
 Afinado autónomo de la imagen de cámaras **Hikvision ANPR** para maximizar la
 lectura **correcta** de placas. Habla directo con la cámara por **ISAPI**. Es
-un proyecto **independiente de aditum-gate**: no lee su base, no usa su API ni
-su nginx, y no se integra con él. Solo copia el estilo visual de su panel
-`/admin`.
+un **repo independiente de aditum-gate**: no lee su base, no usa su API ni
+su nginx. Solo copia el estilo visual de su panel `/admin`.
+
+**Vínculo con aditum-gate (2026-12-07):** aditum-gate lo instala, lo actualiza
+y lo mantiene corriendo, sin compartir código:
+
+- El proceso PM2 `anpr-tuner` de aditum-gate (pm2 de root) lanza
+  `deploy/anpr-supervisor.sh`. El supervisor **solo lee** `anpr.enabled` de
+  `config-runtime.json` de aditum-gate: con ANPR activo mantiene corriendo el
+  afinador (como usuario `pi`); con ANPR apagado lo detiene y las cámaras
+  vuelven a su respaldo. Si no puede leer la config, no cambia nada.
+- `scripts/self-update.sh` de aditum-gate (timer de 15 min) clona este repo
+  si falta y llama a `deploy/self-update.sh`: sigue `main`, solo fast-forward,
+  solo con el repo limpio y en esa rama, corre los tests y, si fallan, vuelve
+  a la versión anterior. Con versión nueva reinicia el afinador.
+- El repo vive **al lado** de aditum-gate (`/home/pi/anpr-tuner`), nunca
+  dentro: su `git clean -fd` lo borraría.
+- Panel en el puerto 8090: solo local sin login; con `PANEL_USER` y
+  `PANEL_PASS` el supervisor lo abre a la red. aditum-gate muestra el
+  servicio y el puerto en su vista de Salud.
+- **Lo que llega a `main` se instala solo en todas las Pi con ANPR.** El
+  trabajo en curso va en una rama.
 
 ## Regla de oro: no tocar el control de acceso
 
@@ -173,8 +192,10 @@ python3 -I tuner.py auto estado      # calidad por contexto y perfil
 python3 -I tuner.py auto bitacora    # pasos: motivo, cambio, resultado
 ```
 
-Un cambio en el código o en `reglas.yaml` exige reiniciar el proceso. Sin sudo
-no hay arranque automático tras un reinicio. Con sudo: `deploy/anpr-tuner.service`.
+Un cambio en el código o en `reglas.yaml` exige reiniciar el proceso. Con el
+supervisor de aditum-gate activo basta detenerlo: lo relanza en 15 s. Para
+detenerlo de verdad: `sudo pm2 stop anpr-tuner`. `deploy/anpr-tuner.service`
+es la alternativa systemd para una Pi sin aditum-gate (no usar las dos).
 
 ## Verificación antes de dar algo por terminado
 
