@@ -860,8 +860,12 @@ class TestAuto(unittest.TestCase):
             rid = self.ag.recent[-1]["id"]
             img = urllib.request.urlopen(f"{base}/api/placa?camara=cam1&n={rid}")
             self.assertEqual(img.headers["Content-Type"], "image/jpeg")
-            self.assertIn(f"api/placa?camara=cam1&amp;n={rid}".replace("&amp;", "&"),
-                          urllib.request.urlopen(base + "/").read().decode())
+            page2 = urllib.request.urlopen(base + "/").read().decode()
+            self.assertIn(f"api/placa?camara=cam1&n={rid}", page2)
+            # la tira en una linea queda debajo de la imagen de la camara, antes de los controles
+            self.assertLess(page2.index("data-snap-live"), page2.index("class='plates line'"))
+            self.assertLess(page2.index("class='plates line'"), page2.index("class=ctl "))
+            self.assertNotIn("<!--placas-->", page2)
             with self.assertRaises(urllib.error.HTTPError):
                 urllib.request.urlopen(f"{base}/api/placa?camara=cam1&n=999999")
             self.assertEqual(post("/api/auto/apagar?camara=cam1", H), 200)

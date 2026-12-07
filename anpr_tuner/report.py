@@ -165,6 +165,9 @@ button:disabled{opacity:.5;cursor:default}
 .list li{padding:9px 0;border-bottom:1px solid var(--line);display:flex;gap:12px;justify-content:space-between}
 .list li:last-child{border-bottom:0}
 .plates{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-top:14px}
+.plates.line{display:flex;overflow-x:auto;margin-top:8px;padding-bottom:6px;scroll-snap-type:x proximity}
+.plates.line .plate{flex:0 0 150px;scroll-snap-align:start}
+section:has(>details.tool[open])>.plates,section:has(>details.tool[open])>.sub{display:none}
 .plate{border:1px solid var(--line);border-radius:12px;padding:8px;background:#fff;min-width:0}
 .plate.first{border-color:var(--pri);box-shadow:0 0 0 2px var(--pri-50)}
 .plate img,.plate .noimg{display:block;width:100%;height:70px;object-fit:contain;background:#0d1b2a;border-radius:8px}
@@ -500,10 +503,11 @@ async function snapLoad(){
 async function snapLiveRun(url){
   if (snapLive[url]) { snapLive[url] = 0; snapPaint(url); return; }  // segundo clic: detener
   snapLive[url] = Date.now() + LIVE_MAX;
-  let fails = 0;
+  let fails = 0, n = 0;
   while (snapLive[url] > Date.now() && snapOpen(url) && !document.hidden && fails < 5) {
     const t0 = Date.now();
     fails = (await snapFetch(url, true)) ? 0 : fails + 1;
+    if (++n % 10 === 0) refresh();  // las ultimas placas tambien se renuevan (cada ~5 s)
     await new Promise(z => setTimeout(z, Math.max(0, LIVE_MS - (Date.now() - t0))));
   }
   snapLive[url] = 0;
@@ -644,7 +648,7 @@ def recent_html(cam, status, tool=""):
         h.append("<p class=empty>Todavía no pasó ningún vehículo desde que arrancó el servicio.</p>"
                  + tool + "</section>")
         return "".join(h)
-    h.append("<div class=plates>")
+    items = []
     for i, r in enumerate(rec):
         prev = rec[i + 1] if i + 1 < len(rec) else None
         if r.get("img"):
@@ -672,10 +676,15 @@ def recent_html(cam, status, tool=""):
             nums.append("sin placa detectada")
         chg = ("<div class=p-chg>Primera con un ajuste nuevo</div>"
                if prev and prev.get("h") != r.get("h") else "")
-        h.append(f"<div class='plate{' first' if i == 0 else ''}'>{img}<div class=p-top>{state}"
+        items.append(f"<div class='plate{' first' if i == 0 else ''}'>{img}<div class=p-top>{state}"
                  f"<span class=t-sub style='margin:0'>{fmt_ts(r['ts'], False)}</span></div>"
                  f"<div class=p-num>{' · '.join(nums) or '—'}</div>{chg}</div>")
-    h.append("</div>" + tool + "</section>")
+    # Con el ajuste manual abierto la tira va en una sola linea debajo de la
+    # imagen de la camara (y la grilla de arriba se oculta por CSS).
+    strip = ("<div class=t-label style='margin-top:14px'>Últimas placas</div>"
+             "<div class='plates line'>" + "".join(items) + "</div>")
+    h.append("<div class=plates>" + "".join(items) + "</div>"
+             + tool.replace("<!--placas-->", strip) + "</section>")
     return "".join(h)
 
 
@@ -748,6 +757,7 @@ def manual_html(cam, params_meta, profile, on, ctx=None):
          f"<div class=snap-bar><span class=t-sub data-snap-at></span>"
          f"<span class=snap-btns><button type=button data-snap-go>Actualizar imagen</button>"
          f"<button type=button data-snap-live>Ver en vivo</button></span></div></div>"
+         f"<!--placas-->"
          f"<p class=sub style='margin-top:14px'>La imagen es una foto del momento (no se guarda) y se "
          f"renueva sola cada pocos segundos mientras esto esté abierto. <b>Ver en vivo</b> la renueva "
          f"dos veces por segundo durante 2 minutos. Mueve un control y aparece "
