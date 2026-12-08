@@ -60,16 +60,22 @@ medicion:
   # lecturas viejas sin "letra" (por clip_hi) y despues una placa movida
   # (borrosa) dio letra 0.54 con fondo 227: la letra gris tambien sale del
   # barrido. Quemada exige ademas el fondo saturado (quemadas ~254).
+  # 23:20, otra Pi: placas leidas con la letra delgada y gris por el halo del
+  # IR no llegaban a 0.40. En Entrada: placas buenas 0.0-0.2, quemadas 0.5-0.6.
   quemada:                 # placa sobreexpuesta (recorte de la placa leida)
-    letra: 0.40            # letra/fondo mayor a esto = letra gris
+    letra: 0.30            # letra/fondo mayor a esto = letra gris (era 0.40)
     fondo: 240             # ...con el fondo (percentil 90) saturado
     mean: 190              # brillo medio
   # 2026-12-07 21:42-21:53, Entrada (raspi): placas bien vistas y leidas con
   # brillo medio 47-62 (el borde negro del recorte baja el promedio) y fondo
   # 167-207: el control subio el IR bajo 20 -> 60 -> 100 por "oscura". Se
   # juzga por el fondo de la placa (percentil 90 de la franja central).
+  # 23:08, Entrada: placa con fondo 86 pero letra negra (0.1), nitida y leida;
+  # el control subio la ganancia 30 -> 40 y la siguiente ya salio al limite
+  # de quemada (letra 0.4, fondo 254). Oscura exige ademas la letra gris.
   oscura:
-    fondo: 120             # fondo de la placa menor a esto = oscura
+    fondo: 120             # fondo de la placa menor a esto...
+    letra: 0.30            # ...y la letra gris (mayor a esto)
     mean: 60               # solo lecturas sin "fondo"
   # Vehiculos sin placa detectada no traen recorte: se mide la zona central
   # baja del vehiculo en la foto completa. Se registra siempre; solo decide si

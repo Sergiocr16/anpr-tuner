@@ -476,8 +476,12 @@ class TestControl(unittest.TestCase):
         gris = {"format_ok": 1, "suspect": 0, "m": {"mean": 105, "clip_hi": 0.13, "letra": 0.6, "fondo": 254}}
         bien_oscura = {"format_ok": 1, "suspect": 0, "m": {"mean": 47, "letra": 0.15, "fondo": 167}}
         self.assertIsNone(control.classify(bien_oscura, self.rules))  # borde negro, fondo bien
-        apagada = {"format_ok": 1, "suspect": 0, "m": {"mean": 30, "letra": 0.2, "fondo": 80}}
+        apagada = {"format_ok": 1, "suspect": 0, "m": {"mean": 30, "letra": 0.5, "fondo": 80}}
         self.assertEqual(control.classify(apagada, self.rules), "oscura")
+        fondo_oscuro = {"format_ok": 1, "suspect": 0, "m": {"mean": 40, "letra": 0.1, "fondo": 86}}
+        self.assertIsNone(control.classify(fondo_oscuro, self.rules))  # letra negra: se lee bien
+        halo = {"format_ok": 1, "suspect": 0, "m": {"mean": 100, "letra": 0.35, "fondo": 254}}
+        self.assertEqual(control.classify(halo, self.rules), "quemada")
         movida = {"format_ok": 1, "suspect": 0, "m": {"mean": 87, "clip_hi": 0.0, "letra": 0.54, "fondo": 227}}
         vieja = {"format_ok": 1, "suspect": 0, "m": {"mean": 98, "clip_hi": 0.13}}
         self.assertIsNone(control.classify(ok, self.rules))

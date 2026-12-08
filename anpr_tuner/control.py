@@ -91,7 +91,8 @@ def classify(r, rules):
         # oscura por el fondo de la placa: el brillo medio cuenta el borde negro
         # del recorte. Lecturas sin "fondo" (anteriores) usan el brillo medio.
         if m.get("fondo") is not None and md["oscura"].get("fondo") is not None:
-            if m["fondo"] < md["oscura"]["fondo"]:
+            # con la letra negra la placa se lee aunque el fondo este oscuro
+            if m["fondo"] < md["oscura"]["fondo"] and (m.get("letra") or 0) > md["oscura"].get("letra", 0):
                 return "oscura"
         elif m["mean"] < md["oscura"]["mean"]:
             return "oscura"
