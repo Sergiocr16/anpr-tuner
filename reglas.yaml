@@ -54,10 +54,13 @@ medicion:
   # separa. La medida "letra" (percentil 10 / percentil 90 en la franja
   # central del recorte) si: ejemplo de placa correcta de noche 0.15-0.24; con
   # IR 30 0.09, IR 20 0.25 (8/8 bien vistas); placa con letra gris 0.60.
-  # clip_hi solo cuenta en lecturas viejas sin "letra".
+  # 2026-12-07 21:14, Entrada (raspi): al reiniciar el control decidio con
+  # lecturas viejas sin "letra" (por clip_hi) y despues una placa movida
+  # (borrosa) dio letra 0.54 con fondo 227: la letra gris tambien sale del
+  # barrido. Quemada exige ademas el fondo saturado (quemadas ~254).
   quemada:                 # placa sobreexpuesta (recorte de la placa leida)
-    letra: 0.40            # letra/fondo mayor a esto = letra gris (quemada)
-    clip_hi: 0.08          # fraccion de pixeles >=250 (solo sin "letra")
+    letra: 0.40            # letra/fondo mayor a esto = letra gris
+    fondo: 240             # ...con el fondo (percentil 90) saturado
     mean: 190              # brillo medio
   oscura:
     mean: 60               # era 55: placas en 55-60 se veian oscuras en el panel

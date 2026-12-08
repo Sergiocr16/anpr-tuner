@@ -450,12 +450,14 @@ class TestControl(unittest.TestCase):
 
     def test_burned_by_letter_not_by_white_background(self):
         # placa CR: fondo blanco saturado con letra negra = bien; letra gris = quemada
-        ok = {"format_ok": 1, "suspect": 0, "m": {"mean": 98, "clip_hi": 0.13, "letra": 0.15}}
-        gris = {"format_ok": 1, "suspect": 0, "m": {"mean": 105, "clip_hi": 0.13, "letra": 0.6}}
+        ok = {"format_ok": 1, "suspect": 0, "m": {"mean": 98, "clip_hi": 0.13, "letra": 0.15, "fondo": 254}}
+        gris = {"format_ok": 1, "suspect": 0, "m": {"mean": 105, "clip_hi": 0.13, "letra": 0.6, "fondo": 254}}
+        movida = {"format_ok": 1, "suspect": 0, "m": {"mean": 87, "clip_hi": 0.0, "letra": 0.54, "fondo": 227}}
         vieja = {"format_ok": 1, "suspect": 0, "m": {"mean": 98, "clip_hi": 0.13}}
         self.assertIsNone(control.classify(ok, self.rules))
         self.assertEqual(control.classify(gris, self.rules), "quemada")
-        self.assertEqual(control.classify(vieja, self.rules), "quemada")  # sin "letra": clip_hi
+        self.assertIsNone(control.classify(movida, self.rules))  # letra gris por barrido, no por luz
+        self.assertIsNone(control.classify(vieja, self.rules))  # sin "letra": no decide
 
     def test_judge(self):
         b = control.summary([self.rd(mean=230, clip=0.3)] * 6, self.rules, "quemada")

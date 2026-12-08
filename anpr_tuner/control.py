@@ -82,12 +82,11 @@ def classify(r, rules):
         q = md["quemada"]
         if m["mean"] > q["mean"]:
             return "quemada"
-        # con la medida de letra se usa esa: el fondo blanco de la placa CR
-        # satura aunque la placa se vea bien; clip_hi solo para lecturas viejas
-        if m.get("letra") is not None and q.get("letra") is not None:
-            if m["letra"] > q["letra"]:
-                return "quemada"
-        elif (m.get("clip_hi") or 0) > q["clip_hi"]:
+        # letra gris sobre fondo saturado = quemada. El fondo blanco de la placa
+        # CR satura aunque se vea bien (clip_hi no sirve) y una placa movida
+        # tambien tiene la letra gris, pero con el fondo gris. Lecturas sin
+        # "letra" (anteriores a la medida) no cuentan como quemadas.
+        if (m.get("letra") or 0) > q["letra"] and (m.get("fondo") or 0) >= q["fondo"]:
             return "quemada"
         if m["mean"] < md["oscura"]["mean"]:
             return "oscura"
