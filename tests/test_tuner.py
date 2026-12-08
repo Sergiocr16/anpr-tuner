@@ -185,6 +185,18 @@ class TestQuality(unittest.TestCase):
         self.assertGreater(quality.plate_metrics(plate(180))["letra"], 0.6)  # letra gris (quemada)
 
 
+class TestRestoreKeepsFocus(unittest.TestCase):
+    def test_focus_style_from_camera_not_backup(self):
+        class Ag:
+            rules = {"intocables": ["focus_mode"]}
+        cam = b"<a><focusStyle>MANUAL</focusStyle><GainLevel>20</GainLevel></a>"
+        bak = b"<a><focusStyle>SEMIAUTOMATIC</focusStyle><GainLevel>30</GainLevel></a>"
+        self.assertEqual(backups._keep_untouchable(Ag(), cam, bak),
+                         b"<a><focusStyle>MANUAL</focusStyle><GainLevel>30</GainLevel></a>")
+        Ag.rules = {}
+        self.assertEqual(backups._keep_untouchable(Ag(), cam, bak), bak)
+
+
 class TestConfigChange(unittest.TestCase):
     def test_says_which_setting_changed(self):
         st = Store(os.path.join(tempfile.mkdtemp(), "t.db"))

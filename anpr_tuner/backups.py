@@ -93,6 +93,26 @@ def create(ag, note=""):
     return bid
 
 
+# Etiquetas de los roles intocables (reglas.yaml) en el documento de imagen:
+# al restaurar se deja el valor que tiene la camara, no el del respaldo.
+# 2026-12-07, Entrada: el respaldo tenia enfoque SEMIAUTOMATIC en 3 escenas;
+# el enfoque lo fija el operador en la camara y el servicio no lo toca.
+UNTOUCHABLE_TAGS = {"focus_mode": "focusStyle", "overexpose_suppress": None}
+
+
+def _keep_untouchable(ag, current, raw):
+    """raw (respaldo) con los valores intocables tomados de current (camara)."""
+    for role in (getattr(ag, "rules", None) or {}).get("intocables") or ():
+        tag = UNTOUCHABLE_TAGS.get(role)
+        if not tag:
+            continue
+        m = re.search(rb"<" + tag.encode() + rb">([^<]*)</" + tag.encode() + rb">", current)
+        if m:
+            raw = re.sub(rb"<" + tag.encode() + rb">[^<]*</" + tag.encode() + rb">",
+                         b"<" + tag.encode() + b">" + m.group(1) + b"</" + tag.encode() + b">", raw)
+    return raw
+
+
 def restore(ag, bid, internal=False):
     if not ID_RE.match(bid or ""):
         raise scenes.SceneError("respaldo inválido")
@@ -111,6 +131,7 @@ def restore(ag, bid, internal=False):
     for sc, fn in sorted(meta["scenes"].items()):
         raw = rd(fn)
         scenes._switch(ag, sck, sc, ACTOR)
+        raw = _keep_untouchable(ag, ag.client.get(img).content, raw)
         if scenes._leaves(ag.client.get(img).content) != scenes._leaves(raw):
             ag.client.put_document(img, raw)
             time.sleep(1)
