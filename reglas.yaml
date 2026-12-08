@@ -53,7 +53,12 @@ medicion:
   # baja del vehiculo en la foto completa. Se registra siempre; solo decide si
   # usar_zona es true (pendiente de validar con datos: de noche los faros
   # tambien queman esa zona).
-  usar_zona: false
+  # 2026-12-07 noche, Salida: las pasadas sin leer tenian la zona casi negra
+  # (zone_mean 4-13, n=5) contra ~63 en las leidas; de dia la diferencia es
+  # chica (54 vs 63). Se usa solo de noche y solo para "oscura": de noche los
+  # faros queman esa zona y no dicen nada de la placa.
+  usar_zona: [noche]
+  zona_quemada: false
   zona_quemada_clip_hi: 0.05
   zona_oscura_mean: 30
   # Lectura baja sin causa visible en la imagen: se explora con cautela.

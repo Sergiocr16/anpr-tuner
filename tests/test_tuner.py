@@ -419,6 +419,14 @@ class TestControl(unittest.TestCase):
         # la tasa "antes" cuenta todas las pasadas, tambien las sin placa visible
         self.assertEqual((sm["ok"], sm["n"]), (4, 6))
         self.assertEqual(control.assess([self.rd(mean=62)] * 3 + [self.rd(mean=40)], self.rules)[0], None)
+        # zona del vehiculo: solo de noche y solo para "oscura" (los faros queman la zona)
+        night_dark = dict(self.rd(ok=False, mean=None), ctx="noche")
+        night_dark["m"] = {"zone_mean": 8, "zone_clip_hi": 0.0}
+        night_lit = dict(night_dark, m={"zone_mean": 8, "zone_clip_hi": 0.4})
+        self.assertEqual(control.classify(night_dark, self.rules), "oscura")
+        self.assertEqual(control.classify(night_lit, self.rules), "oscura")
+        self.assertIsNone(control.classify(dict(night_dark, ctx="dia"), self.rules))
+        self.assertEqual(control.assess([night_dark] * 4, self.rules)[0], "oscura")
         prob, s = control.assess([self.rd(ok=False, mean=None)] * 9 + [self.rd()] * 3, self.rules)
         self.assertEqual((prob, s["ok"], s["n"]), ("sin_lectura", 3, 12))
 
@@ -744,9 +752,11 @@ class TestAuto(unittest.TestCase):
                          "tipo twoWheelVehicle")
         n = len(self.store.readings("cam1", since=0))
         self.ag._on_event({"received_ts": time.time() + 30, "images": {}, "pictures": [], "plate": "",
-                           "vehicle_rect": None, "confidence": None, "vehicle_type": "vehicle",
-                           "two_wheel": "", "three_wheel": ""})
-        self.assertEqual(len(self.store.readings("cam1", since=0)), n + 1)
+                           "vehicle_rect": {"X": "512", "Y": "58", "width": "240", "height": "325"},
+                           "confidence": None, "vehicle_type": "vehicle", "two_wheel": "", "three_wheel": ""})
+        rows = self.store.readings("cam1", since=0)
+        self.assertEqual(len(rows), n + 1)
+        self.assertEqual([rows[-1]["m"].get(k) for k in ("vx", "vy", "vw", "vh")], [512, 58, 240, 325])
 
     def test_recent_shows_plate_text_only_in_memory(self):
         self.start()

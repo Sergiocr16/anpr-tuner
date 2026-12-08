@@ -84,8 +84,8 @@ def classify(r, rules):
         if m["mean"] < md["oscura"]["mean"]:
             return "oscura"
         return None
-    if md.get("usar_zona") and m.get("zone_mean") is not None:
-        if (m.get("zone_clip_hi") or 0) > md["zona_quemada_clip_hi"]:
+    if zona_on(r, md) and m.get("zone_mean") is not None:
+        if md.get("zona_quemada", True) and (m.get("zone_clip_hi") or 0) > md["zona_quemada_clip_hi"]:
             return "quemada"
         if m["zone_mean"] < md["zona_oscura_mean"]:
             return "oscura"
@@ -98,7 +98,13 @@ def measurable(r, rules):
     dice nada sobre quemada/oscura y no debe diluir la cuenta."""
     m = r.get("m") or {}
     return m.get("mean") is not None or bool(
-        rules["medicion"].get("usar_zona") and m.get("zone_mean") is not None)
+        zona_on(r, rules["medicion"]) and m.get("zone_mean") is not None)
+
+
+def zona_on(r, md):
+    """usar_zona: true/false para todos los contextos, o lista de contextos."""
+    v = md.get("usar_zona")
+    return r.get("ctx") in v if isinstance(v, (list, tuple)) else bool(v)
 
 
 def _median(v):

@@ -261,6 +261,14 @@ class Agent:
             metrics["conf"] = ev["confidence"]
         # Tipo de vehiculo (categoria de la camara). Se registra para saber si
         # las motos, que en CR llevan placa solo atras, bajan la tasa de lectura.
+        # Posicion y tamano del vehiculo (0-1000): para ver si las pasadas sin
+        # placa detectada se concentran lejos, cerca o a un lado del encuadre.
+        if vr:
+            for key, src in (("vx", "X"), ("vy", "Y"), ("vw", "width"), ("vh", "height")):
+                try:
+                    metrics[key] = int(float(vr[src]))
+                except (KeyError, ValueError, TypeError):
+                    pass
         for key, src in (("vt", "vehicle_type"), ("w2", "two_wheel"), ("w3", "three_wheel")):
             v = "".join(ch for ch in str(ev.get(src) or "") if ch.isalnum())[:24]
             if v:
