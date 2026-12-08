@@ -18,7 +18,9 @@ base:
 # Escenas que la palanca "scene: otra" puede probar, en orden.
 escenas:
   dia: [normal, backlight]
-  noche: [frontlight, normal, lowIllumination]
+  # 2026-12-07, operador: de noche siempre frontlight (en otra Pi el control
+  # paso solo a otra escena de noche). La escena no es palanca de noche.
+  noche: [frontlight]
 
 medicion:
   pasada_s: 8              # eventos seguidos a menos de esto son el mismo vehiculo (cuenta una vez)
@@ -177,7 +179,6 @@ escaleras:
       - [ir_brightness, -1]
       - [ir_brightness_low, -1]
       - [exposure_time, -1]
-      - [scene, otra]
       - [brightness, -1]
       - [hlc, +1]
       - [hlc_level, +1]
@@ -188,10 +189,8 @@ escaleras:
       - [gain, +1]
       # sin obturador mas lento: de noche 1/2000 quita el fantasma (21:42,
       # Entrada: placa nitida 19 contra 2-3 con 1/1000)
-      - [scene, otra]
       - [brightness, +1]
-    sin_lectura:
-      - [scene, otra]
+    sin_lectura: []        # de noche la escena es siempre frontlight: nada que probar
   dia:
     quemada:
       - [gain, -1]

@@ -625,6 +625,13 @@ class TestAuto(unittest.TestCase):
         key = next(k for k, p in self.ag.params.items() if p.get("role") == "gain")
         self.assertIsNotNone(self.ag.valid_value(key, "40"))  # ni el ajuste manual
 
+    def test_profile_scene_not_allowed_goes_back_to_base(self):
+        self.rules["escenas"]["noche"] = ["frontlight"]
+        sck = next(k for k, p in scene_params().items() if p.get("role") == "scene")
+        self.store.set_stable("cam1", "ctx:noche", "x", {sck: "lowIllumination"})
+        self.start("noche")
+        self.assertEqual(self.fake.scene(), "frontlight")
+
     def test_rule_range_bounds_lever(self):
         self.rules["rangos"] = {"gain": [45, 100]}
         self.start()

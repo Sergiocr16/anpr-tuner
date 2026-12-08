@@ -655,6 +655,10 @@ class Agent:
             self.apply(sk, "disable", actor)
         if sck:
             scene = (prof or {}).get(sck) or self.rules["base"][ctx]
+            allowed = self.rules.get("escenas", {}).get(ctx)
+            if allowed and scene not in allowed:  # escena que ya no se permite en este contexto
+                self.log(f"perfil de {ctx}: escena {scene} no permitida, vuelve a {self.rules['base'][ctx]}")
+                scene = self.rules["base"][ctx]
             if scene not in self.params[sck]["options"]:
                 self._note("base", f"la escena {scene} no existe en esta camara: se deja {self.actual.get(sck)}")
             elif self.actual.get(sck) != scene:
