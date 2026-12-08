@@ -615,6 +615,14 @@ class TestAuto(unittest.TestCase):
         self.assertEqual(self.gain(), "35")
         self.assertEqual(self.store.stable("cam1", "ctx:dia")[1]["image:Gain/GainLevel"], "35")
 
+    def test_untouchable_role_never_written(self):
+        self.rules["intocables"] = ["gain"]
+        self.store.set_stable("cam1", "ctx:dia", "x", {"image:Gain/GainLevel": "35"})
+        self.start()
+        self.assertEqual(self.gain(), "30")  # el perfil no lo escribe
+        key = next(k for k, p in self.ag.params.items() if p.get("role") == "gain")
+        self.assertIsNotNone(self.ag.valid_value(key, "40"))  # ni el ajuste manual
+
     def test_rule_range_bounds_lever(self):
         self.rules["rangos"] = {"gain": [45, 100]}
         self.start()

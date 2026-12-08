@@ -108,14 +108,8 @@ def restore(ag, bid, internal=False):
     rd = lambda n: open(os.path.join(d, n), "rb").read()
     if ag.client.read_value(sw, sel) != "disable":
         ag.apply(sk, "disable", ACTOR)
-    # enfoque fijo (reglas.yaml fijos.focus_mode = MANUAL): ninguna escena
-    # restaurada queda con enfoque automatico o semiautomatico, que al pasar
-    # por ella mueve el lente de donde lo dejo el operador
-    focus = str((getattr(ag, "rules", None) or {}).get("fijos", {}).get("focus_mode") or "")
     for sc, fn in sorted(meta["scenes"].items()):
         raw = rd(fn)
-        if focus:
-            raw = re.sub(rb"<focusStyle>[A-Za-z]+</focusStyle>", b"<focusStyle>" + focus.encode() + b"</focusStyle>", raw)
         scenes._switch(ag, sck, sc, ACTOR)
         if scenes._leaves(ag.client.get(img).content) != scenes._leaves(raw):
             ag.client.put_document(img, raw)

@@ -397,6 +397,8 @@ class Agent:
         p = self.params[key]
         if p.get("role") == "scene_schedule":
             return False  # el horario lo maneja el motor, no es una palanca
+        if p.get("role") in (self.rules.get("intocables") or ()):
+            return False  # queda como lo tiene la camara (ni perfil, ni reglas, ni panel)
         return self.cam.may_change(key) or bool(p.get("role") and self.cam.may_change(p["role"]))
 
     def _order(self, p):

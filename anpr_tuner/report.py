@@ -30,7 +30,7 @@ MANUAL_GROUPS = [
                           "auto_iris_level"], True),
     ("Supplement Light", ["supplement_light", "supplement_light_mode", "ir_brightness", "ir_brightness_low"], True),
     ("Image & Backlight", ["brightness", "contrast", "wdr_level", "hlc", "hlc_level", "overexpose_suppress"], False),
-    ("Focus, Sharpness, Noise & Color", ["focus_mode", "sharpness", "dnr_mode", "dnr_level", "dehaze", "dehaze_level", "saturation",
+    ("Sharpness, Noise & Color", ["sharpness", "dnr_mode", "dnr_level", "dehaze", "dehaze_level", "saturation",
                                   "gray_scale"], False),
     ("Day/Night Switch", ["day_night", "day_night_sensitivity", "day_night_delay"], False),
 ]
@@ -40,7 +40,6 @@ ROLE_HELP = {
     "gain": "Amplifica la señal: aclara la imagen pero agrega ruido.",
     "exposure_mode": "En automático la cámara decide obturador y ganancia dentro de sus límites.",
     "supplement_light_mode": "En manual se puede fijar el brillo del infrarrojo.",
-    "focus_mode": "Para enfocar: poner Auto, esperar a que se vea nítido y pasar a Manual. El servicio lo mantiene siempre en Manual, donde lo dejaste.",
     "ir_brightness": "Haz alto (lejos). Bajarlo si la placa sale quemada de noche.",
     "ir_brightness_low": "Haz bajo (cerca).",
     "brightness": "Brillo general de la imagen.",
@@ -901,7 +900,7 @@ HOLD_OPTIONS = ((0, "sin fijarlo"), (20, "20 minutos"), (30, "30 minutos"), (60,
                 (120, "2 horas"), (180, "3 horas"))
 
 
-def manual_html(cam, params_meta, profile, on, ctx=None, hold=None):
+def manual_html(cam, params_meta, profile, on, ctx=None, hold=None, hidden=()):
     """Ajuste manual: controles agrupados para fijar un parametro verificado."""
     cid = esc(cam.id)
     where = f" Estás ajustando el perfil de <b>{esc(CTX_LABEL.get(ctx, ctx)).lower()}</b>." if ctx else ""
@@ -937,7 +936,7 @@ def manual_html(cam, params_meta, profile, on, ctx=None, hold=None):
     by_role = {}
     for k in profile:
         p = params_meta.get(k) or {}
-        if p.get("role") and p["role"] != "scene_schedule" and p.get("write_verified"):
+        if p.get("role") and p["role"] != "scene_schedule" and p["role"] not in hidden and p.get("write_verified"):
             by_role[p["role"]] = (k, p)
     groups = [(t, [r for r in roles if r in by_role], op) for t, roles, op in MANUAL_GROUPS]
     used = {r for _, roles, _ in groups for r in roles}
@@ -1052,7 +1051,8 @@ def camera_html(store, cam, params_meta, status, rules):
                      "revisar que esté en línea con la IP y los datos de acceso de abajo.</div>")
     h.append("</div>")
     h.append(recent_html(cam, status, manual_html(
-        cam, params_meta, (ov["contexts"].get(ctx) or {}).get("profile") if ctx else None, on, ctx, auto),
+        cam, params_meta, (ov["contexts"].get(ctx) or {}).get("profile") if ctx else None, on, ctx, auto,
+        hidden=tuple((rules or {}).get("intocables") or ())),
         watch_html(store, cam, rules, on, ov["step"], auto, ctx),
         lambda h0, h1: config_change(store, params_meta, h0, h1)))
     h.append(steps_html(store, cam, params_meta))

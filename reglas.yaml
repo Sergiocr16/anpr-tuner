@@ -126,18 +126,16 @@ frenos:
 habilitadores: [supplement_light_mode]
 
 # Valores que todo perfil lleva siempre (se ponen al aplicar el perfil; el
-# control no los cambia). 2026-12-07 21:06, Entrada (raspi): con la misma
-# configuracion de imagen la nitidez de la placa cayo de 20-100 a 2-5 tras un
-# reinicio: al restaurar el respaldo la camara pasa por escenas con enfoque
-# semiautomatico y la escena de noche (enfoque manual) queda con el lente
-# donde quedo. 21:31-22:07: en AUTO el enfoque sigue a la aguja que cruza
-# frente a la camara, y de noche con la escena oscura no enfoca el fondo.
-# Decision del operador: enfoque MANUAL, fijo donde el lo deje (desde el
-# ajuste manual: Auto, esperar que se vea nitido, Manual). El servicio nunca
-# lo mueve y al restaurar un respaldo escribe todas las escenas en MANUAL
-# (backups.restore) para que pasar por ellas no reenfoque.
-fijos:
-  focus_mode: MANUAL
+# control no los cambia). Hoy ninguno.
+fijos: {}
+
+# Roles que el servicio nunca escribe: quedan como los tiene la camara (al
+# restaurar el respaldo vuelven tal cual). 2026-12-07 21:06-22:12, Entrada
+# (raspi): cambiar el modo de enfoque desde el servicio (AUTO, fijarlo solo,
+# MANUAL) dejo la placa desenfocada varias veces: en AUTO sigue a la aguja y
+# de noche no tiene donde enfocar; la camara no ofrece mover el lente.
+# Decision del operador: el enfoque no se toca nunca; se ajusta en la camara.
+intocables: [focus_mode, focus, zoom]
 
 # Rango permitido por rol para toda la flota (acota el de la camara).
 # IR: nunca apagarlo del todo; 20 fue el punto bueno en Entrada (raspi).
