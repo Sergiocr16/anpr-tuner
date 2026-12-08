@@ -110,14 +110,19 @@ pasos:
 # Direccion: exposure_time -1 = obturador mas rapido (menos luz y menos barrido).
 escaleras:
   noche:
+    # 2026-12-07 noche, Salida: con IR al 100 % la placa (retrorreflectiva) se
+    # quema mientras el resto del vehiculo queda oscuro; las pasadas que no se
+    # leen de noche son escenas oscuras (escena ~9 contra ~29 en las leidas).
+    # Primero lo que baja solo lo brillante (supresion de sobreexposicion),
+    # despues el IR, y al final lo que oscurece toda la imagen.
     quemada:
       - [supplement_light_mode, "=manual"]   # el brillo IR solo se puede fijar en manual
+      - [overexpose_suppress, +1]
       - [ir_brightness, -1]
       - [ir_brightness_low, -1]
       - [exposure_time, -1]
       - [gain, -1]
       - [scene, otra]
-      - [overexpose_suppress, +1]
       - [brightness, -1]
       - [hlc, +1]
       - [hlc_level, +1]
