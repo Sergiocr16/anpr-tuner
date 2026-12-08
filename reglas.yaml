@@ -62,8 +62,13 @@ medicion:
     letra: 0.40            # letra/fondo mayor a esto = letra gris
     fondo: 240             # ...con el fondo (percentil 90) saturado
     mean: 190              # brillo medio
+  # 2026-12-07 21:42-21:53, Entrada (raspi): placas bien vistas y leidas con
+  # brillo medio 47-62 (el borde negro del recorte baja el promedio) y fondo
+  # 167-207: el control subio el IR bajo 20 -> 60 -> 100 por "oscura". Se
+  # juzga por el fondo de la placa (percentil 90 de la franja central).
   oscura:
-    mean: 60               # era 55: placas en 55-60 se veian oscuras en el panel
+    fondo: 120             # fondo de la placa menor a esto = oscura
+    mean: 60               # solo lecturas sin "fondo"
   # Vehiculos sin placa detectada no traen recorte: se mide la zona central
   # baja del vehiculo en la foto completa. Se registra siempre; solo decide si
   # usar_zona es true (pendiente de validar con datos: de noche los faros

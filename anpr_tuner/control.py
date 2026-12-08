@@ -88,7 +88,12 @@ def classify(r, rules):
         # "letra" (anteriores a la medida) no cuentan como quemadas.
         if (m.get("letra") or 0) > q["letra"] and (m.get("fondo") or 0) >= q["fondo"]:
             return "quemada"
-        if m["mean"] < md["oscura"]["mean"]:
+        # oscura por el fondo de la placa: el brillo medio cuenta el borde negro
+        # del recorte. Lecturas sin "fondo" (anteriores) usan el brillo medio.
+        if m.get("fondo") is not None and md["oscura"].get("fondo") is not None:
+            if m["fondo"] < md["oscura"]["fondo"]:
+                return "oscura"
+        elif m["mean"] < md["oscura"]["mean"]:
             return "oscura"
         return None
     if zona_on(r, md) and m.get("zone_mean") is not None:

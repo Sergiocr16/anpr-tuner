@@ -462,6 +462,10 @@ class TestControl(unittest.TestCase):
         # placa CR: fondo blanco saturado con letra negra = bien; letra gris = quemada
         ok = {"format_ok": 1, "suspect": 0, "m": {"mean": 98, "clip_hi": 0.13, "letra": 0.15, "fondo": 254}}
         gris = {"format_ok": 1, "suspect": 0, "m": {"mean": 105, "clip_hi": 0.13, "letra": 0.6, "fondo": 254}}
+        bien_oscura = {"format_ok": 1, "suspect": 0, "m": {"mean": 47, "letra": 0.15, "fondo": 167}}
+        self.assertIsNone(control.classify(bien_oscura, self.rules))  # borde negro, fondo bien
+        apagada = {"format_ok": 1, "suspect": 0, "m": {"mean": 30, "letra": 0.2, "fondo": 80}}
+        self.assertEqual(control.classify(apagada, self.rules), "oscura")
         movida = {"format_ok": 1, "suspect": 0, "m": {"mean": 87, "clip_hi": 0.0, "letra": 0.54, "fondo": 227}}
         vieja = {"format_ok": 1, "suspect": 0, "m": {"mean": 98, "clip_hi": 0.13}}
         self.assertIsNone(control.classify(ok, self.rules))
@@ -634,6 +638,13 @@ class TestAuto(unittest.TestCase):
         plates(1, 3)
         self.ag.tick()
         self.assertEqual(self.shutter(), "1/100")  # 3 seguidas: se libera
+        # libre y sigue borrosa: fijo -> libre para forzar el reenfoque
+        writes = len(self.store.q("select * from changes"))
+        plates(3, 3)
+        self.ag.tick()
+        self.assertEqual(self.shutter(), "1/100")
+        self.assertEqual(len(self.store.q("select * from changes")), writes + 2)
+        self.assertIn("reenfoque", self.steps()[-1]["note"])
 
     def test_rule_range_bounds_lever(self):
         self.rules["rangos"] = {"gain": [45, 100]}

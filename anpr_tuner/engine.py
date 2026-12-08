@@ -768,10 +768,16 @@ class Agent:
         if not crops:
             return False
         cur, n = self.actual[key], cfg["borrosas"]
+        blurry = len(crops) >= n and all(r["m"]["sharp"] < cfg["borrosa"] for r in crops[-n:])
+        pulse = False
         if cur != cfg["fijo"] and crops[-1]["m"]["sharp"] >= cfg["nitida"]:
             val, why = cfg["fijo"], f"placa nitida ({crops[-1]['m']['sharp']:.0f}): se fija el enfoque"
-        elif cur == cfg["fijo"] and len(crops) >= n and all(r["m"]["sharp"] < cfg["borrosa"] for r in crops[-n:]):
+        elif cur == cfg["fijo"] and blurry:
             val, why = cfg["libre"], f"{n} placas borrosas seguidas: se libera el enfoque"
+        elif cur == cfg["libre"] and blurry:
+            # en automatico tampoco enfoca: pasar a fijo y volver a libre obliga
+            # a la camara a reenfocar (2026-12-07, Entrada: asi enfoca bien)
+            val, why, pulse = cfg["libre"], f"{n} placas borrosas seguidas: se fuerza un reenfoque", True
         else:
             return False
         now = time.time()
@@ -781,6 +787,9 @@ class Agent:
                            "{}", "kept", why)
         self.set_state("focus_ts", now)
         try:
+            if pulse:
+                self.apply(key, cfg["fijo"], "regla:enfoque", sid)
+                time.sleep(1)
             self.apply(key, val, "regla:enfoque", sid)
         except isapi.IsapiError as e:
             self.store.x("update steps set status='reverted', note=? where id=?",
