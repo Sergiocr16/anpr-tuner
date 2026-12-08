@@ -68,7 +68,8 @@ ROLE_BY_TAG = {
     # aparece en el documento con la regulacion en manual
     "highIrLightBrightness": "ir_brightness", "lowIrLightBrightness": "ir_brightness_low",
     "IrcutFilterType": "day_night", "nightToDayFilterLevel": "day_night_sensitivity",
-    "FocusStyle": "focus_mode", "MinFocusDistance": "focus_min_distance",
+    "FocusStyle": "focus_mode", "focusStyle": "focus_mode",  # V5.8.61: focusStyle (AUTO|MANUAL|SEMIAUTOMATIC)
+    "MinFocusDistance": "focus_min_distance",
     "SupplementLightMode": "supplement_light", "irLightBrightness": "ir_brightness",
     "mixedLightBrightnessRegulatMode": "supplement_light_mode",
     "videoResolutionWidth": "resolution_width", "maxFrameRate": "fps",

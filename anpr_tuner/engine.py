@@ -669,6 +669,12 @@ class Agent:
                     continue
                 self.apply(k, v, actor)
                 n += 1
+        # valores fijos del criterio (reglas.yaml "fijos"): en todo perfil
+        for role, v in (self.rules.get("fijos") or {}).items():
+            k = next((x for x, p in self.params.items() if p.get("role") == role and self._allowed(x)), None)
+            if k and self.actual.get(k) not in (None, str(v)) and self.valid_value(k, str(v)) is None:
+                self.apply(k, str(v), actor)
+                n += 1
         prof = self._profile_now()
         self.store.set_stable(self.cam.id, "ctx:" + ctx, self.current_hash, prof)
         if self.store.stable(self.cam.id, "base:" + ctx)[1] is None:

@@ -120,6 +120,15 @@ frenos:
 # iba a revertir y vetar justo la palanca que arreglo la placa (el brillo IR).
 habilitadores: [supplement_light_mode]
 
+# Valores que todo perfil lleva siempre (se ponen al aplicar el perfil; el
+# control no los cambia). 2026-12-07 21:06, Entrada (raspi): con la misma
+# configuracion de imagen la nitidez de la placa cayo de 20-100 a 2-5 tras un
+# reinicio: al restaurar el respaldo la camara pasa por escenas con enfoque
+# semiautomatico y la escena de noche (enfoque manual) queda con el lente
+# donde quedo. Pedido del operador: enfoque siempre automatico.
+fijos:
+  focus_mode: AUTO
+
 # Rango permitido por rol para toda la flota (acota el de la camara).
 # IR: nunca apagarlo del todo; 20 fue el punto bueno en Entrada (raspi).
 rangos:

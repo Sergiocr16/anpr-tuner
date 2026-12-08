@@ -595,6 +595,12 @@ class TestAuto(unittest.TestCase):
         self.assertIsNone(self.ag.state("step"))
         self.assertEqual(self.store.stable("cam1", "ctx:dia")[1]["image:Shutter/ShutterLevel"], "1/250")
 
+    def test_fixed_value_applied_with_profile(self):
+        self.rules["fijos"] = {"gain": "35"}
+        self.start()
+        self.assertEqual(self.gain(), "35")
+        self.assertEqual(self.store.stable("cam1", "ctx:dia")[1]["image:Gain/GainLevel"], "35")
+
     def test_rule_range_bounds_lever(self):
         self.rules["rangos"] = {"gain": [45, 100]}
         self.start()
