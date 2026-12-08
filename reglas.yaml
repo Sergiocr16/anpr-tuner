@@ -130,26 +130,14 @@ habilitadores: [supplement_light_mode]
 # configuracion de imagen la nitidez de la placa cayo de 20-100 a 2-5 tras un
 # reinicio: al restaurar el respaldo la camara pasa por escenas con enfoque
 # semiautomatico y la escena de noche (enfoque manual) queda con el lente
-# donde quedo. Pedido del operador: enfoque siempre automatico.
+# donde quedo. 21:31-22:07: en AUTO el enfoque sigue a la aguja que cruza
+# frente a la camara, y de noche con la escena oscura no enfoca el fondo.
+# Decision del operador: enfoque MANUAL, fijo donde el lo deje (desde el
+# ajuste manual: Auto, esperar que se vea nitido, Manual). El servicio nunca
+# lo mueve y al restaurar un respaldo escribe todas las escenas en MANUAL
+# (backups.restore) para que pasar por ellas no reenfoque.
 fijos:
-  focus_mode: AUTO
-
-# Enfoque. 2026-12-07 21:31-22:01, Entrada (raspi): en AUTO la nitidez de la
-# placa iba y venia (14 -> 2 entre un carro y el siguiente): la aguja cruza
-# frente a la camara y el enfoque automatico la sigue. El operador comprobo
-# que pasar de MANUAL a AUTO hace que la camara enfoque bien. Entonces: al
-# quedar libre (perfil, o liberado) se fija a los asentar_s; con el enfoque
-# fijo, 3 placas borrosas seguidas lo liberan para que reenfoque.
-# Placas nitidas 14-100, borrosas 2-6.
-enfoque:
-  libre: AUTO
-  fijo: MANUAL
-  asentar_s: 8             # tiempo en libre para que enfoque antes de fijarlo
-  # 22:04, Entrada: fijado 8 s despues de pasar 2 carros quedo con el fondo
-  # desenfocado (el enfoque automatico estaba en el carro o la aguja).
-  quieto_s: 20             # y sin vehiculos frente a la camara desde hace esto
-  borrosa: 6               # nitidez menor a esto = placa borrosa
-  borrosas: 3              # tantas borrosas seguidas con el enfoque fijo: se libera
+  focus_mode: MANUAL
 
 # Rango permitido por rol para toda la flota (acota el de la camara).
 # IR: nunca apagarlo del todo; 20 fue el punto bueno en Entrada (raspi).

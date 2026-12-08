@@ -676,7 +676,6 @@ class Agent:
                 self.apply(k, str(v), actor)
                 n += 1
         prof = self._profile_now()
-        self.set_state("focus_free_since", None)  # el asentamiento del enfoque cuenta desde ahora
         self.store.set_stable(self.cam.id, "ctx:" + ctx, self.current_hash, prof)
         if self.store.stable(self.cam.id, "base:" + ctx)[1] is None:
             self.store.set_stable(self.cam.id, "base:" + ctx, self.current_hash, prof)
@@ -698,8 +697,6 @@ class Agent:
             self._apply_profile(ctx)
             self.applied_ctx = ctx
             self.settle_until = time.time() + fr["estabilizacion_s"]
-            return
-        if self._focus_lock(ctx):
             return
         if step:
             return self._judge_step(step)
@@ -751,54 +748,6 @@ class Agent:
         if role in (self.rules.get("habilitadores") or ()):
             return self._enable(ctx, problem, role, key, val)
         self._start_step(ctx, problem, role, key, val, summ, "regla")
-
-    def _focus_lock(self, ctx):
-        """Enfoque (reglas.yaml "enfoque"). Pasar de fijo (MANUAL) a libre (AUTO)
-        hace que la camara reenfoque bien; en libre se queda siguiendo la aguja
-        que cruza frente a ella. Por eso: en libre, a los asentar_s se fija; con
-        el enfoque fijo, varias placas borrosas seguidas lo liberan para que
-        reenfoque (y vuelve a fijarse solo)."""
-        cfg = self.rules.get("enfoque") or {}
-        role = cfg.get("rol", "focus_mode")
-        key = next((k for k, p in self.params.items()
-                    if p.get("role") == role and self._allowed(k)), None)
-        if not cfg or key is None or self.actual.get(key) is None:
-            return False
-        cur, now = self.actual[key], time.time()
-        if cur != cfg["fijo"]:
-            since = self.state("focus_free_since")
-            if not since:
-                self.set_state("focus_free_since", now)
-                return False
-            # se fija con la escena quieta: si acaba de pasar un vehiculo (y la
-            # aguja), el enfoque automatico puede haber quedado en ellos
-            last_ev = (self.pass_ or {}).get("last", 0)
-            if now - since < cfg["asentar_s"] or now - last_ev < cfg.get("quieto_s", 0):
-                return False
-            val, why = cfg["fijo"], "enfoque asentado con la escena quieta: se fija"
-        else:
-            n = cfg["borrosas"]
-            crops = [r for r in self.store.readings(self.cam.id, since=max(self.state("focus_ts", 0), now - 1800),
-                                                    ctx=ctx) if r["m"].get("sharp") is not None]
-            if len(crops) < n or not all(r["m"]["sharp"] < cfg["borrosa"] for r in crops[-n:]):
-                return False
-            val, why = cfg["libre"], f"{n} placas borrosas seguidas: se libera para que reenfoque"
-        sid = self.store.x("insert into steps (camera, ts, ended_ts, ctx, problem, actor, param, role,"
-                           " old_value, new_value, before, status, note) values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                           self.cam.id, now, now, ctx, "enfoque", "regla", key, role, cur, val,
-                           "{}", "kept", why)
-        self.set_state("focus_ts", now)
-        self.set_state("focus_free_since", now if val != cfg["fijo"] else None)
-        try:
-            self.apply(key, val, "regla:enfoque", sid)
-        except isapi.IsapiError as e:
-            self.store.x("update steps set status='reverted', note=? where id=?",
-                         f"error al escribir: {e}"[:200], sid)
-            raise
-        self.read_current(force=True)
-        self.store.set_stable(self.cam.id, "ctx:" + ctx, self.current_hash, self._profile_now())
-        self.log(f"ENFOQUE {sid} [{ctx}] {cur} -> {val}: {why}")
-        return True
 
     def _enable(self, ctx, problem, role, key, val):
         """Palanca que no cambia la imagen por si sola y solo habilita otras

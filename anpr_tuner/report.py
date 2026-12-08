@@ -40,7 +40,7 @@ ROLE_HELP = {
     "gain": "Amplifica la señal: aclara la imagen pero agrega ruido.",
     "exposure_mode": "En automático la cámara decide obturador y ganancia dentro de sus límites.",
     "supplement_light_mode": "En manual se puede fijar el brillo del infrarrojo.",
-    "focus_mode": "Auto: la cámara enfoca sola. El servicio lo deja siempre en Auto (reglas.yaml, fijos).",
+    "focus_mode": "Para enfocar: poner Auto, esperar a que se vea nítido y pasar a Manual. El servicio lo mantiene siempre en Manual, donde lo dejaste.",
     "ir_brightness": "Haz alto (lejos). Bajarlo si la placa sale quemada de noche.",
     "ir_brightness_low": "Haz bajo (cerca).",
     "brightness": "Brillo general de la imagen.",
