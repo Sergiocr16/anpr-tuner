@@ -32,7 +32,7 @@ from . import control, discovery, isapi, quality
 from .store import config_hash  # noqa: F401  (lo usan backups y tests)
 
 DEFAULT_WINDOW = "__default__"  # config que dejo la ultima restauracion de un respaldo
-WARMUP_MIN_S = 20
+WARMUP_MIN_S = 10
 RECENT_MAX = 8
 HOLD_MINUTES = (0, 20, 30, 60, 120, 180)  # opciones del panel para fijar un ajuste manual                  # ultimas pasadas con miniatura, solo en memoria (panel)
 PLATE_MEMORY_S = 24 * 3600      # el texto de las placas solo vive en memoria este tiempo
@@ -95,6 +95,7 @@ class Agent:
         self.plates = {}            # texto -> [ts...]; solo en memoria
         self.plates_lock = threading.Lock()
         self.pass_ = None           # pasada en curso (vehiculo frente a la camara)
+        self.wake = None            # evento del ciclo del motor: una pasada nueva lo despierta
         # Ultimas pasadas para el panel: miniatura y numeros. Solo en memoria:
         # la mas nueva desplaza a la mas vieja y nada de esto va a disco.
         self.recent = collections.deque(maxlen=RECENT_MAX)
@@ -310,14 +311,20 @@ class Agent:
                 return  # repeticion: no agrega nada
             suspect = self._suspect(plate, ts) if new_text else False
             self.store.update_reading(p["id"], suspect=suspect, **row)
+            self._wake()
             p["good"] = not suspect
             self._remember(p["id"], ts, p["good"], crop, scene, vr, row, plate)
             return
         suspect = bool(plate) and fmt and self._suspect(plate, ts)
         rid = self.store.add_reading(self.cam.id, ts, suspect=suspect, ignored=None, **row)
+        self._wake()
         self._remember(rid, ts, fmt and not suspect, crop, scene, vr, row, plate)
         self.pass_ = {"id": rid, "last": ts, "plates": {plate} if plate else set(),
                       "good": fmt and not suspect}
+
+    def _wake(self):
+        if self.wake is not None:
+            self.wake.set()
 
     def _remember(self, rid, ts, good, crop, scene, vr, row, plate=""):
         """Guarda la pasada en la lista en memoria del panel: miniatura y texto

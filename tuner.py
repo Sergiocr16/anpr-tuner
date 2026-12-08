@@ -265,6 +265,7 @@ def cmd_run(a):
     log(f"motor iniciado ({len(agents)} camaras)" + (f", hasta {datetime.fromtimestamp(end):%Y-%m-%d %H:%M}" if end else ""))
     while not stop["flag"] and (end is None or time.time() < end):
         for ag in list(agents):
+            ag.wake = wake  # cada pasada nueva despierta el ciclo: se decide en el acto
             try:
                 ag.tick()
             except Exception as e:

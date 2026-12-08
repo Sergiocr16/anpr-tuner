@@ -35,13 +35,17 @@ medicion:
   # 84-90) y 2 de 4 placas oscuras; con 4 de 6 no reaccionaba. El criterio es
   # corregir apenas la placa se ve mal de forma repetida, no esperar a que
   # deje de leerse.
-  ventana: 4               # ultimas lecturas con placa visible que se evaluan
+  # 2026-12-07, pedido del operador (Entrada, raspi): una placa quemada u
+  # oscura es un residente al que no se le abre; el control actua con la
+  # primera y juzga con las 2 siguientes. Muestras chicas pueden enganar: el
+  # vaiven (oscilacion_min) y el freno general siguen de red.
+  ventana: 2               # ultimas lecturas con placa visible que se evaluan
   # Tasa de lectura "antes" de un cambio: ultimas N pasadas con el ajuste
   # actual, con y sin placa visible. 2026-12-07: el "antes" salia solo de las 4
   # con placa visible (4/4, 3/3: casi siempre 100 %) y el "despues" de todas,
   # asi que cada cambio parecia leer peor (pasos 10, 11 y 13 revertidos).
   referencia_tasa: 20
-  minimo: 3                # con menos no se decide nada
+  minimo: 1                # con menos no se decide nada
   vigencia_min: 120        # lecturas mas viejas que esto no cuentan
   fraccion: 0.5            # parte de la ventana con el mismo problema para actuar
   # Placa quemada = la letra se ve gris sobre el fondo. 2026-12-07 noche,
@@ -80,7 +84,7 @@ medicion:
     tasa_maxima: 0.5       # actua si la tasa de lectura de la ventana es menor o igual
 
 juicio:
-  lecturas: 8              # lecturas despues del cambio para juzgarlo
+  lecturas: 2              # lecturas despues del cambio para juzgarlo (era 8)
   espera_max_min: 180      # sin suficientes lecturas en este tiempo: se revierte
   mejora_defecto: 0.25     # baja minima de la fraccion con el problema
   # P(lee mejor) minima para conservar un cambio que quito el defecto. Era
@@ -95,10 +99,10 @@ juicio:
   exploracion_max: 30      # lecturas maximas antes de declarar inconcluso (se revierte)
 
 frenos:
-  estabilizacion_s: 30     # tras un cambio, las lecturas de este lapso no cuentan
-  espera_min: 5            # minutos minimos entre el fin de un paso y el siguiente
-  max_hora: 4
-  max_dia: 24
+  estabilizacion_s: 10     # tras un cambio, las lecturas de este lapso no cuentan (era 30)
+  espera_min: 0            # minutos minimos entre el fin de un paso y el siguiente (era 5)
+  max_hora: 12
+  max_dia: 60
   veto_horas: 6            # un paso revertido no se repite en ese contexto por este tiempo
   veto_horas_exploracion: 72
   oscilacion_min: 30       # quemada->oscura->quemada: congela este tiempo

@@ -423,15 +423,17 @@ class TestControl(unittest.TestCase):
         self.assertEqual(control.assess([self.rd()] * 6, self.rules)[0], None)
         self.assertEqual(control.assess([self.rd(mean=230, clip=0.3)] * 6, self.rules)[0], "quemada")
         self.assertEqual(control.assess([self.rd(mean=30)] * 6, self.rules)[0], "oscura")
-        self.assertEqual(control.assess([self.rd(mean=230)] * 2, self.rules)[0], None)  # pocas lecturas
+        self.assertEqual(control.assess([], self.rules)[0], None)  # sin lecturas
+        # una sola placa quemada ya basta para actuar (no se espera a la siguiente)
+        self.assertEqual(control.assess([self.rd(), self.rd(mean=230, clip=0.3)], self.rules)[0], "quemada")
         # los vehiculos sin placa detectada no diluyen: 2 oscuras de 4 visibles ya es un problema
         mix = [self.rd(ok=False, mean=None)] * 2 + [self.rd(mean=62), self.rd(mean=42),
                                                     self.rd(mean=61), self.rd(mean=40)]
         prob, sm = control.assess(mix, self.rules)
-        self.assertEqual((prob, sm["seen"], sm["oscura"]), ("oscura", 4, 0.5))
+        self.assertEqual((prob, sm["seen"], sm["oscura"]), ("oscura", 2, 0.5))
         # la tasa "antes" cuenta todas las pasadas, tambien las sin placa visible
         self.assertEqual((sm["ok"], sm["n"]), (4, 6))
-        self.assertEqual(control.assess([self.rd(mean=62)] * 3 + [self.rd(mean=40)], self.rules)[0], None)
+        self.assertEqual(control.assess([self.rd(mean=40)] + [self.rd(mean=62)] * 2, self.rules)[0], None)
         # zona del vehiculo: hoy solo se registra (de noche no ve la placa quemada)
         night_dark = dict(self.rd(ok=False, mean=None), ctx="noche")
         night_dark["m"] = {"zone_mean": 8, "zone_clip_hi": 0.0}
@@ -463,8 +465,11 @@ class TestControl(unittest.TestCase):
         self.assertEqual(control.judge("quemada", b, good, self.rules)[0], "kept")
         self.assertEqual(control.judge("quemada", b, same, self.rules)[0], "reverted")
         self.assertEqual(control.judge("quemada", b, worse, self.rules)[0], "reverted")
-        few = control.summary([self.rd()] * 3, self.rules, "quemada")
+        few = control.summary([self.rd()], self.rules, "quemada")
         self.assertEqual(control.judge("quemada", b, few, self.rules)[0], "wait")
+        # dos placas bien despues del cambio bastan para conservarlo
+        two = control.summary([self.rd()] * 2, self.rules, "quemada")
+        self.assertEqual(control.judge("quemada", b, two, self.rules)[0], "kept")
         self.assertEqual(control.judge("quemada", b, few, self.rules, waited_min=999)[0], "reverted")
         # exploracion: solo se conserva si lee claramente mejor
         b = control.summary([self.rd(ok=False, mean=None)] * 8 + [self.rd()] * 4, self.rules)
