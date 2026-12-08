@@ -54,6 +54,14 @@ def plate_metrics(jpeg):
     gx = np.abs(np.diff(g, axis=1)).mean()
     gy = np.abs(np.diff(g, axis=0)).mean()
     aniso = float(min(gx, gy) / max(gx, gy, 1e-6))
+    # letra sobre fondo: en la franja central (letras y fondo, sin marco) el
+    # percentil 10 es la letra y el 90 el fondo. Placa bien expuesta de noche
+    # ~0.1-0.25; con el IR quemando la placa la letra se vuelve gris (>0.4)
+    band = g[int(h * 0.3):int(h * 0.75), int(w * 0.15):int(w * 0.85)]
+    letra = None
+    if band.size >= 100:
+        b10, b90 = np.percentile(band, [10, 90])
+        letra = round(float(b10 / max(b90, 1.0)), 3)
     return {
         "plate_w": w, "plate_h": h,
         "mean": round(float(g.mean()), 1), "contrast": round(contrast, 1),
@@ -61,6 +69,7 @@ def plate_metrics(jpeg):
         "clip_lo": round(float((g <= 5).mean()), 4),
         "sharp": round(sharp, 2), "noise": round(_noise_sigma(g), 2),
         "grad_ratio": round(aniso, 3), "gx": round(float(gx), 2), "gy": round(float(gy), 2),
+        "letra": letra,
     }
 
 

@@ -44,8 +44,16 @@ medicion:
   minimo: 3                # con menos no se decide nada
   vigencia_min: 120        # lecturas mas viejas que esto no cuentan
   fraccion: 0.5            # parte de la ventana con el mismo problema para actuar
+  # Placa quemada = la letra se ve gris sobre el fondo. 2026-12-07 noche,
+  # Entrada (raspi): la placa CR tiene fondo blanco y satura aunque se vea bien
+  # (clip_hi 0.13 en placas perfectas, 0.12-0.23 en quemadas): clip_hi no
+  # separa. La medida "letra" (percentil 10 / percentil 90 en la franja
+  # central del recorte) si: ejemplo de placa correcta de noche 0.15-0.24; con
+  # IR 30 0.09, IR 20 0.25 (8/8 bien vistas); placa con letra gris 0.60.
+  # clip_hi solo cuenta en lecturas viejas sin "letra".
   quemada:                 # placa sobreexpuesta (recorte de la placa leida)
-    clip_hi: 0.08          # fraccion de pixeles >=250
+    letra: 0.40            # letra/fondo mayor a esto = letra gris (quemada)
+    clip_hi: 0.08          # fraccion de pixeles >=250 (solo sin "letra")
     mean: 190              # brillo medio
   oscura:
     mean: 60               # era 55: placas en 55-60 se veian oscuras en el panel
@@ -57,7 +65,12 @@ medicion:
   # (zone_mean 4-13, n=5) contra ~63 en las leidas; de dia la diferencia es
   # chica (54 vs 63). Se usa solo de noche y solo para "oscura": de noche los
   # faros queman esa zona y no dicen nada de la placa.
-  usar_zona: [noche]
+  # 2026-12-07 noche, Entrada (raspi): las 3 pasadas sin placa detectada que
+  # se miraron tenian la placa quemada por el IR al 100 % (rectangulo blanco
+  # sin letras) con la zona central negra (zone_mean 9-13). La zona no ve la
+  # placa (a veces ni esta en el centro) y empujaba a "oscura" = mas luz, al
+  # reves de lo que hacia falta. Se vuelve a solo registrar.
+  usar_zona: false
   zona_quemada: false
   zona_quemada_clip_hi: 0.05
   zona_oscura_mean: 30
@@ -94,10 +107,24 @@ frenos:
   caida_tasa: 0.20
   congelar_horas: 2
 
+# Palancas que no cambian la imagen por si solas y solo habilitan otras: se
+# aplican sin juzgar. 2026-12-07, Entrada (raspi): pasar la regulacion del IR a
+# manual dejo el brillo en 100/100 (igual que el automatico); juzgado solo se
+# iba a revertir y vetar justo la palanca que arreglo la placa (el brillo IR).
+habilitadores: [supplement_light_mode]
+
+# Rango permitido por rol para toda la flota (acota el de la camara).
+# IR: nunca apagarlo del todo; 20 fue el punto bueno en Entrada (raspi).
+rangos:
+  ir_brightness: [20, 100]
+  ir_brightness_low: [20, 100]
+
 # Tamano del paso por palanca numerica (unidades de la camara). Sin entrada: 5% del rango.
 pasos:
-  ir_brightness: 20
-  ir_brightness_low: 20
+  # 2026-12-07 noche, Entrada (raspi): IR 100 quemada, 50 algo quemada, 30
+  # casi, 20 bien. De a 40: 100 -> 60 -> 20 en dos pasos.
+  ir_brightness: 40
+  ir_brightness_low: 40
   gain: 10
   brightness: 5
   contrast: 5
@@ -113,13 +140,15 @@ escaleras:
     # 2026-12-07 noche, Salida: con IR al 100 % la placa (retrorreflectiva) se
     # quema mientras el resto del vehiculo queda oscuro; las pasadas que no se
     # leen de noche son escenas oscuras (escena ~9 contra ~29 en las leidas).
-    # Primero lo que baja solo lo brillante (supresion de sobreexposicion),
-    # despues el IR, y al final lo que oscurece toda la imagen.
+    # 2026-12-07 noche, Entrada (raspi): el IR es lo que quema la placa. Con
+    # IR 100 la mitad de las pasadas ni detectaba la placa; con 20 la letra
+    # queda negra y nitida (nitidez 90 contra 2-4). Primero el IR, despues la
+    # supresion de sobreexposicion, al final lo que oscurece toda la imagen.
     quemada:
-      - [supplement_light_mode, "=manual"]   # el brillo IR solo se puede fijar en manual
-      - [overexpose_suppress, +1]
+      - [supplement_light_mode, "=manual"]   # habilitador: el brillo IR solo se fija en manual
       - [ir_brightness, -1]
       - [ir_brightness_low, -1]
+      - [overexpose_suppress, +1]
       - [exposure_time, -1]
       - [gain, -1]
       - [scene, otra]
@@ -127,6 +156,7 @@ escaleras:
       - [hlc, +1]
       - [hlc_level, +1]
     oscura:
+      - [supplement_light_mode, "=manual"]   # habilitador
       - [ir_brightness, +1]
       - [ir_brightness_low, +1]
       - [gain, +1]

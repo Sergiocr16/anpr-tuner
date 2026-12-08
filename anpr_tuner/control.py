@@ -79,7 +79,15 @@ def classify(r, rules):
     """Problema visible en la imagen de UNA lectura: quemada | oscura | None."""
     md, m = rules["medicion"], r.get("m") or {}
     if m.get("mean") is not None:  # hay recorte de placa
-        if (m.get("clip_hi") or 0) > md["quemada"]["clip_hi"] or m["mean"] > md["quemada"]["mean"]:
+        q = md["quemada"]
+        if m["mean"] > q["mean"]:
+            return "quemada"
+        # con la medida de letra se usa esa: el fondo blanco de la placa CR
+        # satura aunque la placa se vea bien; clip_hi solo para lecturas viejas
+        if m.get("letra") is not None and q.get("letra") is not None:
+            if m["letra"] > q["letra"]:
+                return "quemada"
+        elif (m.get("clip_hi") or 0) > q["clip_hi"]:
             return "quemada"
         if m["mean"] < md["oscura"]["mean"]:
             return "oscura"

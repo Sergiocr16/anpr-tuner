@@ -428,6 +428,9 @@ class Agent:
         lo, hi = p["min"], p["max"]
         if lim:
             lo, hi = max(lo, lim.minimum), min(hi, lim.maximum)
+        rng = (self.rules.get("rangos") or {}).get(p.get("role") or "")
+        if rng:  # rango del criterio (reglas.yaml), para toda la flota
+            lo, hi = max(lo, rng[0]), min(hi, rng[1])
         st = step or (hi - lo) * self.cam.default_max_step_fraction
         if lim:
             st = min(st, lim.max_step)
@@ -729,7 +732,30 @@ class Agent:
             self._watch(ctx, rows, problem, "ya se probaron todas las palancas permitidas y no sirvieron")
             return self._note("stuck:" + problem, f"{problem} en {ctx}: no queda palanca permitida sin veto")
         role, key, val = choice
+        if role in (self.rules.get("habilitadores") or ()):
+            return self._enable(ctx, problem, role, key, val)
         self._start_step(ctx, problem, role, key, val, summ, "regla")
+
+    def _enable(self, ctx, problem, role, key, val):
+        """Palanca que no cambia la imagen por si sola y solo habilita otras
+        (ej. regulacion del IR en manual para poder fijar su brillo). No se
+        juzga: juzgarla sola la revertia y vetaba la palanca que si sirve."""
+        old = self.actual.get(key)
+        now = time.time()
+        sid = self.store.x("insert into steps (camera, ts, ended_ts, ctx, problem, actor, param, role,"
+                           " old_value, new_value, before, status, note) values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           self.cam.id, now, now, ctx, problem, "regla", key, role, old, str(val),
+                           "{}", "kept", "habilita otras palancas: no se juzga")
+        try:
+            self.apply(key, val, f"regla:{problem}", sid)
+        except isapi.IsapiError as e:
+            self.store.x("update steps set status='reverted', note=? where id=?",
+                         f"error al escribir: {e}"[:200], sid)
+            raise
+        self.read_current(force=True)
+        self.store.set_stable(self.cam.id, "ctx:" + ctx, self.current_hash, self._profile_now())
+        self.settle_until = time.time() + self._stab(role)
+        self.log(f"PASO {sid} [{ctx}/{problem}] {role}: {old} -> {val} (habilita otras palancas)")
 
     def _watch(self, ctx, rows, problem, note):
         """Deja a la vista del panel lo que el control esta viendo y por que no

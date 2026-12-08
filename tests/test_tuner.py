@@ -171,6 +171,19 @@ class TestQuality(unittest.TestCase):
         self.assertTrue(quality.plate_format_ok("CL387765"))
         self.assertFalse(quality.plate_format_ok("A1"))
 
+    def test_letter_over_background(self):
+        def plate(letter):
+            im = Image.new("L", (160, 80), 250)
+            for x in range(30, 130, 20):
+                for xx in range(x, x + 8):
+                    for y in range(20, 65):
+                        im.putpixel((xx, y), letter)
+            b = io.BytesIO()
+            im.convert("RGB").save(b, "JPEG", quality=95)
+            return b.getvalue()
+        self.assertLess(quality.plate_metrics(plate(30))["letra"], 0.25)   # letra negra
+        self.assertGreater(quality.plate_metrics(plate(180))["letra"], 0.6)  # letra gris (quemada)
+
 
 class TestSplitImages(unittest.TestCase):
     def test_only_plate_crop(self):
@@ -419,16 +432,28 @@ class TestControl(unittest.TestCase):
         # la tasa "antes" cuenta todas las pasadas, tambien las sin placa visible
         self.assertEqual((sm["ok"], sm["n"]), (4, 6))
         self.assertEqual(control.assess([self.rd(mean=62)] * 3 + [self.rd(mean=40)], self.rules)[0], None)
-        # zona del vehiculo: solo de noche y solo para "oscura" (los faros queman la zona)
+        # zona del vehiculo: hoy solo se registra (de noche no ve la placa quemada)
         night_dark = dict(self.rd(ok=False, mean=None), ctx="noche")
         night_dark["m"] = {"zone_mean": 8, "zone_clip_hi": 0.0}
+        self.assertIsNone(control.classify(night_dark, self.rules))
+        # con usar_zona por contexto: solo de noche y solo para "oscura"
+        zr = dict(self.rules, medicion=dict(self.rules["medicion"], usar_zona=["noche"], zona_quemada=False))
         night_lit = dict(night_dark, m={"zone_mean": 8, "zone_clip_hi": 0.4})
-        self.assertEqual(control.classify(night_dark, self.rules), "oscura")
-        self.assertEqual(control.classify(night_lit, self.rules), "oscura")
-        self.assertIsNone(control.classify(dict(night_dark, ctx="dia"), self.rules))
-        self.assertEqual(control.assess([night_dark] * 4, self.rules)[0], "oscura")
+        self.assertEqual(control.classify(night_dark, zr), "oscura")
+        self.assertEqual(control.classify(night_lit, zr), "oscura")
+        self.assertIsNone(control.classify(dict(night_dark, ctx="dia"), zr))
+        self.assertEqual(control.assess([night_dark] * 4, zr)[0], "oscura")
         prob, s = control.assess([self.rd(ok=False, mean=None)] * 9 + [self.rd()] * 3, self.rules)
         self.assertEqual((prob, s["ok"], s["n"]), ("sin_lectura", 3, 12))
+
+    def test_burned_by_letter_not_by_white_background(self):
+        # placa CR: fondo blanco saturado con letra negra = bien; letra gris = quemada
+        ok = {"format_ok": 1, "suspect": 0, "m": {"mean": 98, "clip_hi": 0.13, "letra": 0.15}}
+        gris = {"format_ok": 1, "suspect": 0, "m": {"mean": 105, "clip_hi": 0.13, "letra": 0.6}}
+        vieja = {"format_ok": 1, "suspect": 0, "m": {"mean": 98, "clip_hi": 0.13}}
+        self.assertIsNone(control.classify(ok, self.rules))
+        self.assertEqual(control.classify(gris, self.rules), "quemada")
+        self.assertEqual(control.classify(vieja, self.rules), "quemada")  # sin "letra": clip_hi
 
     def test_judge(self):
         b = control.summary([self.rd(mean=230, clip=0.3)] * 6, self.rules, "quemada")
@@ -552,6 +577,24 @@ class TestAuto(unittest.TestCase):
         self.assertEqual(self.store.stable("cam1", "base:dia")[1]["image:Shutter/ShutterLevel"], "1/100")
         # los cambios quedaron en la escena del contexto, no en las otras
         self.assertEqual(self.shutter("frontlight"), "1/100")
+
+    def test_enabler_is_kept_without_judging(self):
+        self.rules["habilitadores"] = ["exposure_time"]
+        self.start()
+        self.reads(6, mean=230, clip=0.3)
+        self.ag.tick()
+        st = self.steps()
+        self.assertEqual((st[0]["role"], st[0]["status"]), ("exposure_time", "kept"))
+        self.assertIsNone(self.ag.state("step"))
+        self.assertEqual(self.store.stable("cam1", "ctx:dia")[1]["image:Shutter/ShutterLevel"], "1/250")
+
+    def test_rule_range_bounds_lever(self):
+        self.rules["rangos"] = {"gain": [45, 100]}
+        self.start()
+        key = next(k for k, p in self.ag.params.items() if p.get("role") == "gain")
+        self.assertEqual(self.ag.next_value(key, -1, 10), "45")
+        self.ag.actual[key] = "45"
+        self.assertIsNone(self.ag.next_value(key, -1, 10))
 
     def test_reverts_and_tries_next_lever(self):
         self.start()
