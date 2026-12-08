@@ -615,36 +615,28 @@ class TestAuto(unittest.TestCase):
         self.assertEqual(self.gain(), "35")
         self.assertEqual(self.store.stable("cam1", "ctx:dia")[1]["image:Gain/GainLevel"], "35")
 
-    def test_focus_locked_on_sharp_plate_and_freed_when_blurry(self):
+    def test_focus_settles_then_locks_and_refocuses_when_blurry(self):
         # se prueba con el obturador como "enfoque" (la camara de prueba no tiene focusStyle)
         self.rules["enfoque"] = {"rol": "exposure_time", "libre": "1/100", "fijo": "1/250",
-                                 "nitida": 15, "borrosa": 6, "borrosas": 3}
+                                 "asentar_s": 0, "borrosa": 6, "borrosas": 3}
         self.start()
+        self.ag.tick()  # libre: empieza a contar el asentamiento
+        self.ag.tick()
+        self.assertEqual(self.shutter(), "1/250")  # asentado: se fija
+        self.assertEqual(self.steps()[-1]["problem"], "enfoque")
 
         def plates(n, sharp):
             for _ in range(n):
                 self.store.add_reading("cam1", time.time(), "dia", self.ag.current_hash, True, True, 0,
                                        {"mean": 110, "sharp": sharp, "letra": 0.15, "fondo": 250}, "", None)
-        plates(1, 3)
-        self.ag.tick()
-        self.assertEqual(self.shutter(), "1/100")  # borrosa con enfoque libre: nada
-        plates(1, 30)
-        self.ag.tick()
-        self.assertEqual(self.shutter(), "1/250")  # nitida: se fija
-        self.assertEqual(self.steps()[-1]["problem"], "enfoque")
         plates(2, 3)
         self.ag.tick()
         self.assertEqual(self.shutter(), "1/250")  # 2 borrosas no alcanzan
         plates(1, 3)
         self.ag.tick()
-        self.assertEqual(self.shutter(), "1/100")  # 3 seguidas: se libera
-        # libre y sigue borrosa: fijo -> libre para forzar el reenfoque
-        writes = len(self.store.q("select * from changes"))
-        plates(3, 3)
+        self.assertEqual(self.shutter(), "1/100")  # 3 seguidas: se libera para que reenfoque
         self.ag.tick()
-        self.assertEqual(self.shutter(), "1/100")
-        self.assertEqual(len(self.store.q("select * from changes")), writes + 2)
-        self.assertIn("reenfoque", self.steps()[-1]["note"])
+        self.assertEqual(self.shutter(), "1/250")  # y se vuelve a fijar
 
     def test_rule_range_bounds_lever(self):
         self.rules["rangos"] = {"gain": [45, 100]}

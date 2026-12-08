@@ -676,6 +676,7 @@ class Agent:
                 self.apply(k, str(v), actor)
                 n += 1
         prof = self._profile_now()
+        self.set_state("focus_free_since", None)  # el asentamiento del enfoque cuenta desde ahora
         self.store.set_stable(self.cam.id, "ctx:" + ctx, self.current_hash, prof)
         if self.store.stable(self.cam.id, "base:" + ctx)[1] is None:
             self.store.set_stable(self.cam.id, "base:" + ctx, self.current_hash, prof)
@@ -752,44 +753,40 @@ class Agent:
         self._start_step(ctx, problem, role, key, val, summ, "regla")
 
     def _focus_lock(self, ctx):
-        """Enfoque (reglas.yaml "enfoque"): con el enfoque libre (AUTO), la
-        primera placa nitida lo fija (MANUAL) donde quedo; con el enfoque fijo,
-        varias placas borrosas seguidas lo liberan para que vuelva a enfocar.
-        Asi la aguja que cruza frente a la camara no lo mueve."""
+        """Enfoque (reglas.yaml "enfoque"). Pasar de fijo (MANUAL) a libre (AUTO)
+        hace que la camara reenfoque bien; en libre se queda siguiendo la aguja
+        que cruza frente a ella. Por eso: en libre, a los asentar_s se fija; con
+        el enfoque fijo, varias placas borrosas seguidas lo liberan para que
+        reenfoque (y vuelve a fijarse solo)."""
         cfg = self.rules.get("enfoque") or {}
         role = cfg.get("rol", "focus_mode")
         key = next((k for k, p in self.params.items()
                     if p.get("role") == role and self._allowed(k)), None)
         if not cfg or key is None or self.actual.get(key) is None:
             return False
-        since = max(self.state("focus_ts", 0), time.time() - 1800)
-        crops = [r for r in self.store.readings(self.cam.id, since=since, ctx=ctx)
-                 if r["m"].get("sharp") is not None]
-        if not crops:
-            return False
-        cur, n = self.actual[key], cfg["borrosas"]
-        blurry = len(crops) >= n and all(r["m"]["sharp"] < cfg["borrosa"] for r in crops[-n:])
-        pulse = False
-        if cur != cfg["fijo"] and crops[-1]["m"]["sharp"] >= cfg["nitida"]:
-            val, why = cfg["fijo"], f"placa nitida ({crops[-1]['m']['sharp']:.0f}): se fija el enfoque"
-        elif cur == cfg["fijo"] and blurry:
-            val, why = cfg["libre"], f"{n} placas borrosas seguidas: se libera el enfoque"
-        elif cur == cfg["libre"] and blurry:
-            # en automatico tampoco enfoca: pasar a fijo y volver a libre obliga
-            # a la camara a reenfocar (2026-12-07, Entrada: asi enfoca bien)
-            val, why, pulse = cfg["libre"], f"{n} placas borrosas seguidas: se fuerza un reenfoque", True
+        cur, now = self.actual[key], time.time()
+        if cur != cfg["fijo"]:
+            since = self.state("focus_free_since")
+            if not since:
+                self.set_state("focus_free_since", now)
+                return False
+            if now - since < cfg["asentar_s"]:
+                return False
+            val, why = cfg["fijo"], "enfoque asentado: se fija"
         else:
-            return False
-        now = time.time()
+            n = cfg["borrosas"]
+            crops = [r for r in self.store.readings(self.cam.id, since=max(self.state("focus_ts", 0), now - 1800),
+                                                    ctx=ctx) if r["m"].get("sharp") is not None]
+            if len(crops) < n or not all(r["m"]["sharp"] < cfg["borrosa"] for r in crops[-n:]):
+                return False
+            val, why = cfg["libre"], f"{n} placas borrosas seguidas: se libera para que reenfoque"
         sid = self.store.x("insert into steps (camera, ts, ended_ts, ctx, problem, actor, param, role,"
                            " old_value, new_value, before, status, note) values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                            self.cam.id, now, now, ctx, "enfoque", "regla", key, role, cur, val,
                            "{}", "kept", why)
         self.set_state("focus_ts", now)
+        self.set_state("focus_free_since", now if val != cfg["fijo"] else None)
         try:
-            if pulse:
-                self.apply(key, cfg["fijo"], "regla:enfoque", sid)
-                time.sleep(1)
             self.apply(key, val, "regla:enfoque", sid)
         except isapi.IsapiError as e:
             self.store.x("update steps set status='reverted', note=? where id=?",
