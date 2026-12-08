@@ -770,9 +770,12 @@ class Agent:
             if not since:
                 self.set_state("focus_free_since", now)
                 return False
-            if now - since < cfg["asentar_s"]:
+            # se fija con la escena quieta: si acaba de pasar un vehiculo (y la
+            # aguja), el enfoque automatico puede haber quedado en ellos
+            last_ev = (self.pass_ or {}).get("last", 0)
+            if now - since < cfg["asentar_s"] or now - last_ev < cfg.get("quieto_s", 0):
                 return False
-            val, why = cfg["fijo"], "enfoque asentado: se fija"
+            val, why = cfg["fijo"], "enfoque asentado con la escena quieta: se fija"
         else:
             n = cfg["borrosas"]
             crops = [r for r in self.store.readings(self.cam.id, since=max(self.state("focus_ts", 0), now - 1800),

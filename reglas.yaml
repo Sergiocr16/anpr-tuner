@@ -145,6 +145,9 @@ enfoque:
   libre: AUTO
   fijo: MANUAL
   asentar_s: 8             # tiempo en libre para que enfoque antes de fijarlo
+  # 22:04, Entrada: fijado 8 s despues de pasar 2 carros quedo con el fondo
+  # desenfocado (el enfoque automatico estaba en el carro o la aguja).
+  quieto_s: 20             # y sin vehiculos frente a la camara desde hace esto
   borrosa: 6               # nitidez menor a esto = placa borrosa
   borrosas: 3              # tantas borrosas seguidas con el enfoque fijo: se libera
 
