@@ -185,6 +185,16 @@ class TestQuality(unittest.TestCase):
         self.assertGreater(quality.plate_metrics(plate(180))["letra"], 0.6)  # letra gris (quemada)
 
 
+class TestConfigChange(unittest.TestCase):
+    def test_says_which_setting_changed(self):
+        st = Store(os.path.join(tempfile.mkdtemp(), "t.db"))
+        h0 = st.save_config("cam1", {"image:Gain/GainLevel": "30", "image:Shutter/ShutterLevel": "1/1000"})
+        h1 = st.save_config("cam1", {"image:Gain/GainLevel": "20", "image:Shutter/ShutterLevel": "1/1000"})
+        meta = {"image:Gain/GainLevel": {"role": "gain"}, "image:Shutter/ShutterLevel": {"role": "exposure_time"}}
+        self.assertEqual(report.config_change(st, meta, h0, h1), "Gain 30 → 20")
+        self.assertEqual(report.config_change(st, meta, h0, "nada"), "Gain 30 → —, Exposure Time 1/1000 s → —")
+
+
 class TestSplitImages(unittest.TestCase):
     def test_only_plate_crop(self):
         crop = jpeg(144, 96)

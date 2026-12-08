@@ -768,7 +768,20 @@ def watch_html(store, cam, rules, on, step, auto=None, ctx=None):
     return f"<div class=watch><b>Control:</b> {seen} No alcanza para cambiar nada. {rule}</div>"
 
 
-def recent_html(cam, status, tool="", watch=""):
+def config_change(store, params_meta, h0, h1):
+    """Texto corto con lo que cambio entre dos configuraciones (por rol)."""
+    a, b = store.config(h0) or {}, store.config(h1) or {}
+    out = []
+    for k in sorted(set(a) | set(b)):
+        role = (params_meta.get(k) or {}).get("role")
+        if not role or a.get(k) == b.get(k):
+            continue
+        va, vb = (_val_label(v, role) if v is not None else "—" for v in (a.get(k), b.get(k)))
+        out.append(f"{ROLE_LABEL.get(role, role)} {va} → {vb}")
+    return ", ".join(out[:3]) + (f" y {len(out) - 3} más" if len(out) > 3 else "")
+
+
+def recent_html(cam, status, tool="", watch="", changes=None):
     """Ultimas pasadas (miniatura en memoria + numeros), la mas nueva primero.
     Cada una se compara con la anterior para ver si la imagen mejora."""
     rec = status.get("recent") or []
@@ -807,8 +820,10 @@ def recent_html(cam, status, tool="", watch=""):
             nums.append(f"<span class=p-bad>{esc(prob.lower())}</span>")
         if not r.get("plate_crop"):
             nums.append("sin placa detectada")
-        chg = ("<div class=p-chg>Primera con un ajuste nuevo</div>"
-               if prev and prev.get("h") != r.get("h") else "")
+        chg = ""
+        if prev and prev.get("h") != r.get("h"):
+            what = changes(prev.get("h"), r.get("h")) if changes else ""
+            chg = f"<div class=p-chg>Primera con un ajuste nuevo{': ' + esc(what) if what else ''}</div>"
         text = (f"<div class='p-text{'' if r.get('good') else ' bad'}'>{esc(r['plate'])}</div>"
                 if r.get("plate") else "")
         items.append(f"<div class='plate{' first' if i == 0 else ''}'>{img}{text}<div class=p-top>{state}"
@@ -1037,7 +1052,8 @@ def camera_html(store, cam, params_meta, status, rules):
     h.append("</div>")
     h.append(recent_html(cam, status, manual_html(
         cam, params_meta, (ov["contexts"].get(ctx) or {}).get("profile") if ctx else None, on, ctx, auto),
-        watch_html(store, cam, rules, on, ov["step"], auto, ctx)))
+        watch_html(store, cam, rules, on, ov["step"], auto, ctx),
+        lambda h0, h1: config_change(store, params_meta, h0, h1)))
     h.append(steps_html(store, cam, params_meta))
     # calidad y perfil por contexto, lado a lado
     h.append("<div class=grid2>")
