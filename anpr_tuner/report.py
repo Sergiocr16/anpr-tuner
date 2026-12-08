@@ -30,7 +30,7 @@ MANUAL_GROUPS = [
                           "auto_iris_level"], True),
     ("Supplement Light", ["supplement_light", "supplement_light_mode", "ir_brightness", "ir_brightness_low"], True),
     ("Image & Backlight", ["brightness", "contrast", "wdr_level", "hlc", "hlc_level", "overexpose_suppress"], False),
-    ("Sharpness, Noise & Color", ["sharpness", "dnr_mode", "dnr_level", "dehaze", "dehaze_level", "saturation",
+    ("Focus, Sharpness, Noise & Color", ["focus_mode", "sharpness", "dnr_mode", "dnr_level", "dehaze", "dehaze_level", "saturation",
                                   "gray_scale"], False),
     ("Day/Night Switch", ["day_night", "day_night_sensitivity", "day_night_delay"], False),
 ]
@@ -40,6 +40,7 @@ ROLE_HELP = {
     "gain": "Amplifica la señal: aclara la imagen pero agrega ruido.",
     "exposure_mode": "En automático la cámara decide obturador y ganancia dentro de sus límites.",
     "supplement_light_mode": "En manual se puede fijar el brillo del infrarrojo.",
+    "focus_mode": "Auto: la cámara enfoca sola. El servicio lo deja siempre en Auto (reglas.yaml, fijos).",
     "ir_brightness": "Haz alto (lejos). Bajarlo si la placa sale quemada de noche.",
     "ir_brightness_low": "Haz bajo (cerca).",
     "brightness": "Brillo general de la imagen.",
