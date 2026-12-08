@@ -698,6 +698,8 @@ class Agent:
             self.applied_ctx = ctx
             self.settle_until = time.time() + fr["estabilizacion_s"]
             return
+        if self._focus_lock(ctx):
+            return
         if step:
             return self._judge_step(step)
         auto = self.auto()
@@ -748,6 +750,46 @@ class Agent:
         if role in (self.rules.get("habilitadores") or ()):
             return self._enable(ctx, problem, role, key, val)
         self._start_step(ctx, problem, role, key, val, summ, "regla")
+
+    def _focus_lock(self, ctx):
+        """Enfoque (reglas.yaml "enfoque"): con el enfoque libre (AUTO), la
+        primera placa nitida lo fija (MANUAL) donde quedo; con el enfoque fijo,
+        varias placas borrosas seguidas lo liberan para que vuelva a enfocar.
+        Asi la aguja que cruza frente a la camara no lo mueve."""
+        cfg = self.rules.get("enfoque") or {}
+        role = cfg.get("rol", "focus_mode")
+        key = next((k for k, p in self.params.items()
+                    if p.get("role") == role and self._allowed(k)), None)
+        if not cfg or key is None or self.actual.get(key) is None:
+            return False
+        since = max(self.state("focus_ts", 0), time.time() - 1800)
+        crops = [r for r in self.store.readings(self.cam.id, since=since, ctx=ctx)
+                 if r["m"].get("sharp") is not None]
+        if not crops:
+            return False
+        cur, n = self.actual[key], cfg["borrosas"]
+        if cur != cfg["fijo"] and crops[-1]["m"]["sharp"] >= cfg["nitida"]:
+            val, why = cfg["fijo"], f"placa nitida ({crops[-1]['m']['sharp']:.0f}): se fija el enfoque"
+        elif cur == cfg["fijo"] and len(crops) >= n and all(r["m"]["sharp"] < cfg["borrosa"] for r in crops[-n:]):
+            val, why = cfg["libre"], f"{n} placas borrosas seguidas: se libera el enfoque"
+        else:
+            return False
+        now = time.time()
+        sid = self.store.x("insert into steps (camera, ts, ended_ts, ctx, problem, actor, param, role,"
+                           " old_value, new_value, before, status, note) values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           self.cam.id, now, now, ctx, "enfoque", "regla", key, role, cur, val,
+                           "{}", "kept", why)
+        self.set_state("focus_ts", now)
+        try:
+            self.apply(key, val, "regla:enfoque", sid)
+        except isapi.IsapiError as e:
+            self.store.x("update steps set status='reverted', note=? where id=?",
+                         f"error al escribir: {e}"[:200], sid)
+            raise
+        self.read_current(force=True)
+        self.store.set_stable(self.cam.id, "ctx:" + ctx, self.current_hash, self._profile_now())
+        self.log(f"ENFOQUE {sid} [{ctx}] {cur} -> {val}: {why}")
+        return True
 
     def _enable(self, ctx, problem, role, key, val):
         """Palanca que no cambia la imagen por si sola y solo habilita otras

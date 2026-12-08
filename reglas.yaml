@@ -129,6 +129,18 @@ habilitadores: [supplement_light_mode]
 fijos:
   focus_mode: AUTO
 
+# Enfoque: libre (AUTO) al aplicar el perfil (ver "fijos") y fijo (MANUAL) con
+# la primera placa nitida. 2026-12-07 21:31-21:44, Entrada (raspi): con el
+# enfoque en AUTO la nitidez de la placa iba y venia (2-21) aunque el
+# obturador estaba en 1/2000: la aguja cruza frente a la camara y el enfoque
+# automatico la sigue. Placas nitidas 15-100, borrosas 2-5.
+enfoque:
+  libre: AUTO
+  fijo: MANUAL
+  nitida: 15               # nitidez de la placa para fijar el enfoque
+  borrosa: 6               # menos que esto = borrosa
+  borrosas: 3              # tantas borrosas seguidas con el enfoque fijo: se libera
+
 # Rango permitido por rol para toda la flota (acota el de la camara).
 # IR: nunca apagarlo del todo; 20 fue el punto bueno en Entrada (raspi).
 rangos:

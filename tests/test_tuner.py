@@ -611,6 +611,30 @@ class TestAuto(unittest.TestCase):
         self.assertEqual(self.gain(), "35")
         self.assertEqual(self.store.stable("cam1", "ctx:dia")[1]["image:Gain/GainLevel"], "35")
 
+    def test_focus_locked_on_sharp_plate_and_freed_when_blurry(self):
+        # se prueba con el obturador como "enfoque" (la camara de prueba no tiene focusStyle)
+        self.rules["enfoque"] = {"rol": "exposure_time", "libre": "1/100", "fijo": "1/250",
+                                 "nitida": 15, "borrosa": 6, "borrosas": 3}
+        self.start()
+
+        def plates(n, sharp):
+            for _ in range(n):
+                self.store.add_reading("cam1", time.time(), "dia", self.ag.current_hash, True, True, 0,
+                                       {"mean": 110, "sharp": sharp, "letra": 0.15, "fondo": 250}, "", None)
+        plates(1, 3)
+        self.ag.tick()
+        self.assertEqual(self.shutter(), "1/100")  # borrosa con enfoque libre: nada
+        plates(1, 30)
+        self.ag.tick()
+        self.assertEqual(self.shutter(), "1/250")  # nitida: se fija
+        self.assertEqual(self.steps()[-1]["problem"], "enfoque")
+        plates(2, 3)
+        self.ag.tick()
+        self.assertEqual(self.shutter(), "1/250")  # 2 borrosas no alcanzan
+        plates(1, 3)
+        self.ag.tick()
+        self.assertEqual(self.shutter(), "1/100")  # 3 seguidas: se libera
+
     def test_rule_range_bounds_lever(self):
         self.rules["rangos"] = {"gain": [45, 100]}
         self.start()
