@@ -520,6 +520,8 @@ class TestAuto(unittest.TestCase):
         self.orig = dict(self.fake.images)
         self.rules = control.load_rules()
         self.rules["frenos"].update(estabilizacion_s=0, espera_min=0)
+        # escalera fija para probar la mecanica sin depender del orden de reglas.yaml
+        self.rules["escaleras"]["dia"]["quemada"] = [["exposure_time", -1], ["gain", -1], ["scene", "otra"]]
         self.logs = []
         self.ag = Agent(self.s, self.cam, self.store, self.fake, self.logs.append, self.rules)
         self._real = (time.sleep, engine.WARMUP_MIN_S)

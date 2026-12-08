@@ -135,7 +135,8 @@ fijos: {}
 # MANUAL) dejo la placa desenfocada varias veces: en AUTO sigue a la aguja y
 # de noche no tiene donde enfocar; la camara no ofrece mover el lente.
 # Decision del operador: el enfoque no se toca nunca; se ajusta en la camara.
-intocables: [focus_mode, focus, zoom]
+# 22:25, operador: la supresion de sobreexposicion tampoco se toca.
+intocables: [focus_mode, focus, zoom, overexpose_suppress]
 
 # Rango permitido por rol para toda la flota (acota el de la camara).
 # IR: nunca apagarlo del todo; 20 fue el punto bueno en Entrada (raspi).
@@ -166,15 +167,16 @@ escaleras:
     # leen de noche son escenas oscuras (escena ~9 contra ~29 en las leidas).
     # 2026-12-07 noche, Entrada (raspi): el IR es lo que quema la placa. Con
     # IR 100 la mitad de las pasadas ni detectaba la placa; con 20 la letra
-    # queda negra y nitida (nitidez 90 contra 2-4). Primero el IR, despues la
-    # supresion de sobreexposicion, al final lo que oscurece toda la imagen.
+    # queda negra y nitida (nitidez 90 contra 2-4).
+    # 22:25, operador: ante placa quemada lo primero es la ganancia (paso 12,
+    # 30 -> 20, quito la quemada 50% -> 0%); despues el IR. La supresion de
+    # sobreexposicion no se toca (intocables).
     quemada:
+      - [gain, -1]
       - [supplement_light_mode, "=manual"]   # habilitador: el brillo IR solo se fija en manual
       - [ir_brightness, -1]
       - [ir_brightness_low, -1]
-      - [overexpose_suppress, +1]
       - [exposure_time, -1]
-      - [gain, -1]
       - [scene, otra]
       - [brightness, -1]
       - [hlc, +1]
@@ -184,17 +186,17 @@ escaleras:
       - [ir_brightness, +1]
       - [ir_brightness_low, +1]
       - [gain, +1]
-      - [exposure_time, +1]
+      # sin obturador mas lento: de noche 1/2000 quita el fantasma (21:42,
+      # Entrada: placa nitida 19 contra 2-3 con 1/1000)
       - [scene, otra]
       - [brightness, +1]
     sin_lectura:
       - [scene, otra]
   dia:
     quemada:
-      - [exposure_time, -1]
       - [gain, -1]
+      - [exposure_time, -1]
       - [scene, otra]
-      - [overexpose_suppress, +1]
       - [brightness, -1]
       - [hlc, +1]
       - [hlc_level, +1]
