@@ -41,6 +41,16 @@ def load_rules(path=None):
     return r
 
 
+def fixed(rules, ctx, sec="fijos"):
+    """Valores del criterio para ese contexto: {rol: valor}. La seccion de
+    reglas.yaml ("fijos" o "inicio") acepta roles sueltos (todo contexto) y una
+    seccion por contexto (dia/noche), que manda sobre los sueltos."""
+    f = rules.get(sec) or {}
+    out = {k: str(v) for k, v in f.items() if k not in CONTEXTS}
+    out.update({k: str(v) for k, v in (f.get(ctx) or {}).items()})
+    return out
+
+
 # ------------------------------------------------------------- contexto
 def context_of(sm, rules):
     """dia | noche segun la foto completa (IR = imagen sin color). None sin foto."""

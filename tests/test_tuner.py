@@ -633,6 +633,84 @@ class TestAuto(unittest.TestCase):
         self.assertEqual(self.gain(), "35")
         self.assertEqual(self.store.stable("cam1", "ctx:dia")[1]["image:Gain/GainLevel"], "35")
 
+    def test_rules_night_shutter_start(self):
+        r = control.load_rules()
+        self.assertEqual(control.fixed(r, "noche", "inicio"), {"exposure_time": "1/2000"})
+        self.assertEqual((control.fixed(r, "noche"), control.fixed(r, "dia", "inicio")), ({}, {}))
+        # de noche el obturador es el ultimo recurso, en las dos direcciones
+        for prob in ("quemada", "oscura"):
+            self.assertEqual(r["escaleras"]["noche"][prob][-1][0], "exposure_time")
+        # la seccion del contexto manda sobre el rol suelto
+        self.assertEqual(control.fixed({"fijos": {"gain": 5, "noche": {"gain": 7}}}, "noche"), {"gain": "7"})
+
+    def test_start_value_in_base_but_movable(self):
+        sh = "image:Shutter/ShutterLevel"
+        self.rules["inicio"] = {"noche": {"exposure_time": "1/500"}}
+        self.rules["escaleras"]["noche"]["quemada"] = [["exposure_time", -1]]
+        self.start("noche")
+        self.assertEqual(self.shutter("frontlight"), "1/500")
+        self.assertEqual(self.store.stable("cam1", "base:noche")[1][sh], "1/500")
+        self.assertEqual(self.shutter("normal"), "1/100")  # el dia no se toca
+        # el control lo puede mover
+        self.reads(6, mean=230, clip=0.3, ctx="noche")
+        self.ag.tick()
+        st = self.steps()
+        self.assertEqual((st[0]["role"], st[0]["new_value"]), ("exposure_time", "1/1000"))
+        self.assertEqual(self.shutter("frontlight"), "1/1000")
+
+    def test_start_value_does_not_override_profile(self):
+        sh = "image:Shutter/ShutterLevel"
+        self.rules["inicio"] = {"noche": {"exposure_time": "1/500"}}
+        self.store.set_stable("cam1", "base:noche", "b", {sh: "1/500"})
+        self.store.set_stable("cam1", "ctx:noche", "p", {sh: "1/1000"})
+        self.start("noche")
+        self.assertEqual(self.shutter("frontlight"), "1/1000")  # lo que dejo el control
+        self.assertEqual(self.store.stable("cam1", "base:noche")[0], "b")  # la base no se rehace
+
+    def test_fixed_value_per_context(self):
+        self.rules["fijos"] = {"noche": {"exposure_time": "1/500"}}
+        self.start("noche")
+        self.assertEqual(self.shutter("frontlight"), "1/500")
+        self.assertEqual(self.shutter("normal"), "1/100")  # el dia no se toca
+        sh = "image:Shutter/ShutterLevel"
+        self.assertEqual(self.store.stable("cam1", "base:noche")[1][sh], "1/500")
+        self.see("dia")
+        self.ag.tick()
+        self.assertEqual(self.store.stable("cam1", "base:dia")[1][sh], "1/100")
+
+    def test_fixed_value_invalid_is_skipped(self):
+        self.rules["inicio"] = {"noche": {"exposure_time": "1/2000"}}  # la camara falsa llega a 1/1000
+        self.start("noche")
+        self.assertEqual(self.shutter("frontlight"), "1/100")
+        self.assertTrue(any("no se puede poner" in m for m in self.logs))
+
+    def test_old_base_without_fixed_value_is_redone(self):
+        sh, gk = "image:Shutter/ShutterLevel", "image:Gain/GainLevel"
+        self.store.set_stable("cam1", "base:noche", "viejo", {sh: "1/100", gk: "30"})
+        self.store.set_stable("cam1", "ctx:noche", "ajustado", {sh: "1/100", gk: "50"})
+        self.rules["inicio"] = {"noche": {"exposure_time": "1/500"}}
+        self.start("noche")
+        self.assertEqual((self.shutter("frontlight"), self.gain("frontlight")), ("1/500", "30"))
+        bh, base = self.store.stable("cam1", "base:noche")
+        self.assertEqual((base[sh], base[gk]), ("1/500", "30"))
+        self.assertEqual(bh, self.ag.current_hash)
+
+    def test_fixed_value_not_moved_by_control(self):
+        self.rules["fijos"] = {"dia": {"exposure_time": "1/500"}}
+        self.start()
+        self.reads(6, mean=230, clip=0.3)
+        self.ag.tick()
+        st = self.steps()
+        self.assertEqual((st[0]["problem"], st[0]["role"]), ("quemada", "gain"))  # salta el obturador
+        self.assertEqual(self.shutter(), "1/500")
+
+    def test_agent_cannot_try_fixed_value(self):
+        self.rules["fijos"] = {"dia": {"exposure_time": "1/500"}}
+        self.start()
+        self.reads(4)
+        with self.assertRaises(scenes.SceneError):
+            self.ag.try_value("exposure_time", "1/1000")
+
     def test_untouchable_role_never_written(self):
         self.rules["intocables"] = ["gain"]
         self.store.set_stable("cam1", "ctx:dia", "x", {"image:Gain/GainLevel": "35"})

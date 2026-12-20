@@ -110,7 +110,10 @@ retiró el 2026-12-07.)
    La primera vez es la escena base de `reglas.yaml` (día `normal`, noche
    `frontlight`) tal como la tiene la cámara; queda también en
    `stable["base:<ctx>"]`. Cada escena guarda su propio juego de ajustes en la
-   cámara, así que lo que se cambia de día no toca la noche.
+   cámara, así que lo que se cambia de día no toca la noche. `inicio` en
+   `reglas.yaml` (de noche el obturador 1/2000) son los valores de arranque de
+   la base: el control los puede mover; `fijos` mandan siempre y no se mueven.
+   Una base guardada sin esos valores se rehace.
 3. **Evaluar** (`control.assess`): últimas lecturas en carril con la config
    actual. Problemas: `quemada`, `oscura` (por el recorte de la placa) y
    `sin_lectura` (tasa baja sin causa visible).

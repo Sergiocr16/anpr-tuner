@@ -472,11 +472,23 @@ class Agent:
             return "fuera del límite de cameras.yaml"
         return None
 
+    def _fixed_keys(self, ctx, sec="fijos"):
+        """{clave: valor} de los valores del criterio ("fijos" o "inicio") del
+        contexto que esta camara tiene."""
+        out = {}
+        for role, v in control.fixed(self.rules, ctx, sec).items():
+            k = next((x for x, p in self.params.items() if p.get("role") == role and self._allowed(x)), None)
+            if k:
+                out[k] = v
+        return out
+
     def _lever(self, role, spec, vetoed=()):
         """Resuelve un peldano de la escalera -> (key, valor) o None."""
         key = next((k for k, p in self.params.items() if p.get("role") == role and self._allowed(k)), None)
         if key is None or self.actual.get(key) is None:
             return None
+        if key in self._fixed_keys(self.applied_ctx or self.tracker.current):
+            return None  # valor fijo del contexto: el control no lo mueve
         p, cur = self.params[key], self.actual[key]
         if spec == "otra":
             seq = [s for s in self.rules["escenas"].get(self.tracker.current) or [] if s in p["options"]]
@@ -650,7 +662,28 @@ class Agent:
         sk = self._sched_key()
         sck = next((k for k, p in self.params.items() if p.get("role") == "scene"), None)
         _, prof = self.store.stable(self.cam.id, "ctx:" + ctx)
+        _, base = self.store.stable(self.cam.id, "base:" + ctx)
         self.read_current(force=True)
+        # valores del criterio: "fijos" mandan siempre sobre el perfil;
+        # "inicio" solo en la base (el control despues los puede mover)
+        crit = {}
+        for sec in ("inicio", "fijos"):
+            crit[sec] = {}
+            for k, v in self._fixed_keys(ctx, sec).items():
+                bad = self.valid_value(k, v)
+                if bad:
+                    self._note(f"{sec}:{k}", f"valor de {ctx} en {sec} {k}={v} no se puede poner: {bad}")
+                else:
+                    crit[sec][k] = v
+        fixed, start = crit["fijos"], dict(crit["inicio"], **crit["fijos"])
+        # base anterior a un valor nuevo del criterio (p. ej. obturador de
+        # noche): los ajustes se hicieron sin ese valor, asi que el perfil
+        # vuelve a la base y la base se rehace con el valor nuevo
+        rebase = bool(base) and any(k in base and base[k] != v for k, v in start.items())
+        if rebase:
+            self.log(f"base de {ctx} sin los valores de reglas.yaml (inicio/fijos): el perfil vuelve a la base"
+                     " y la base se rehace")
+            prof = base
         if sk and self.actual.get(sk) != "disable":
             self.apply(sk, "disable", actor)
         if sck:
@@ -666,24 +699,19 @@ class Agent:
                 time.sleep(1)
                 self.read_current(force=True)
         n = 0
-        if prof:
-            keys = sorted((k for k in prof if k in self.params and k not in (sk, sck)),
-                          key=lambda k: self.params[k].get("role") not in MODE_ROLES)
-            for k in keys:
-                v = prof[k]
-                if v is None or self.actual.get(k) in (None, v) or not self._allowed(k):
-                    continue
-                self.apply(k, v, actor)
-                n += 1
-        # valores fijos del criterio (reglas.yaml "fijos"): en todo perfil
-        for role, v in (self.rules.get("fijos") or {}).items():
-            k = next((x for x, p in self.params.items() if p.get("role") == role and self._allowed(x)), None)
-            if k and self.actual.get(k) not in (None, str(v)) and self.valid_value(k, str(v)) is None:
-                self.apply(k, str(v), actor)
-                n += 1
+        new_base = rebase or base is None
+        want = dict(prof or {}, **(start if new_base else fixed))
+        keys = sorted((k for k in want if k in self.params and k not in (sk, sck)),
+                      key=lambda k: self.params[k].get("role") not in MODE_ROLES)
+        for k in keys:
+            v = want[k]
+            if v is None or self.actual.get(k) in (None, v) or not self._allowed(k):
+                continue
+            self.apply(k, v, actor)
+            n += 1
         prof = self._profile_now()
         self.store.set_stable(self.cam.id, "ctx:" + ctx, self.current_hash, prof)
-        if self.store.stable(self.cam.id, "base:" + ctx)[1] is None:
+        if new_base:
             self.store.set_stable(self.cam.id, "base:" + ctx, self.current_hash, prof)
             self.log(f"base de {ctx}: escena {prof.get(sck)} ({self.current_hash})")
         self.log(f"perfil de {ctx} aplicado: escena {prof.get(sck)}, {n} ajustes")
@@ -831,6 +859,8 @@ class Agent:
         if self.actual.get(key) == str(value):
             raise scenes.SceneError(f"{key} ya vale {value}")
         ctx = self.applied_ctx
+        if key in self._fixed_keys(ctx):
+            raise scenes.SceneError(f"{key}: valor fijo de {ctx} en reglas.yaml (fijos), el control no lo cambia")
         md = self.rules["medicion"]
         rows = self.store.readings(self.cam.id, since=time.time() - md.get("vigencia_min", 120) * 60,
                                    ctx=ctx, h=self.current_hash)[-self.rules["juicio"]["exploracion_max"]:]

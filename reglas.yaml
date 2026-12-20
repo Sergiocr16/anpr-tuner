@@ -133,9 +133,23 @@ frenos:
 # iba a revertir y vetar justo la palanca que arreglo la placa (el brillo IR).
 habilitadores: [supplement_light_mode]
 
-# Valores que todo perfil lleva siempre (se ponen al aplicar el perfil; el
-# control no los cambia). Hoy ninguno.
+# Valores que el perfil lleva siempre (se ponen al aplicar el perfil y el
+# control no los cambia). Roles sueltos = todo contexto; dia/noche = solo ese.
+# Hoy ninguno.
 fijos: {}
+
+# Valores de arranque de la base de cada contexto (mismo formato que "fijos"):
+# la base los lleva y de ahi parte el perfil, pero el control los puede mover
+# con la escalera y el juicio como cualquier palanca. El freno general vuelve
+# a ellos. Una base guardada sin estos valores se rehace sola (el perfil de ese
+# contexto vuelve a la base y parte de ahi).
+# 2026-12-20, operador: de noche el obturador es 1/2000 casi siempre (quita el
+# fantasma: 21:42 del 07-12, Entrada, placa nitida 19 contra 2-3 con 1/1000)
+# y no se estaba aplicando: la base de noche era el obturador que traia la
+# camara. Es el punto de partida, no un valor fijo.
+inicio:
+  noche:
+    exposure_time: "1/2000"
 
 # Roles que el servicio nunca escribe: quedan como los tiene la camara (al
 # restaurar el respaldo vuelven tal cual). 2026-12-07 21:06-22:12, Entrada
@@ -184,18 +198,22 @@ escaleras:
       - [supplement_light_mode, "=manual"]   # habilitador: el brillo IR solo se fija en manual
       - [ir_brightness, -1]
       - [ir_brightness_low, -1]
-      - [exposure_time, -1]
       - [brightness, -1]
       - [hlc, +1]
       - [hlc_level, +1]
+      # 2026-12-20, operador: de noche el obturador es el ultimo recurso
+      # (parte de 1/2000, ver "inicio"); primero todo lo demas
+      - [exposure_time, -1]
     oscura:
       - [supplement_light_mode, "=manual"]   # habilitador
       - [ir_brightness, +1]
       - [ir_brightness_low, +1]
       - [gain, +1]
-      # sin obturador mas lento: de noche 1/2000 quita el fantasma (21:42,
-      # Entrada: placa nitida 19 contra 2-3 con 1/1000)
       - [brightness, +1]
+      # ultimo recurso (2026-12-20, operador): mas lento que 1/2000 vuelve el
+      # fantasma (07-12 21:42, Entrada: nitidez 19 con 1/2000 contra 2-3 con
+      # 1/1000); el juicio lo revierte si no lee mejor
+      - [exposure_time, +1]
     sin_lectura: []        # de noche la escena es siempre frontlight: nada que probar
   dia:
     quemada:
